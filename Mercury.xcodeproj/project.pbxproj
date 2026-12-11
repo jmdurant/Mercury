@@ -69,6 +69,7 @@
 		A080D8A42CD64B1700920564 /* ChatDetailViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A080D8932CD64B1700920564 /* ChatDetailViewModel.swift */; };
 		A080D8A52CD64B1700920564 /* ChatListPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A080D8952CD64B1700920564 /* ChatListPage.swift */; };
 		A080D8A62CD64B1700920564 /* HomePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A080D8982CD64B1700920564 /* HomePage.swift */; };
+		D12C00000000000000000002 /* WatchAgentConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D12C00000000000000000001 /* WatchAgentConversation.swift */; };
 		A080D8A72CD64B1700920564 /* SettingsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A080D89F2CD64B1700920564 /* SettingsViewModel.swift */; };
 		A080D8A82CD64B1700920564 /* SettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A080D89E2CD64B1700920564 /* SettingsPage.swift */; };
 		A080D8A92CD64B1700920564 /* LoginPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A080D89B2CD64B1700920564 /* LoginPage.swift */; };
@@ -199,15 +200,11 @@
 		DDC1F0000000000000000020 /* ClawWatch Share.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = DDC1F0000000000000000002 /* ClawWatch Share.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		DDC1B000000000000000000C /* AgentSettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDC1B000000000000000000B /* AgentSettingsScreen.swift */; };
 		DDC1B000000000000000000E /* ContextPushService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDC1B000000000000000000D /* ContextPushService.swift */; };
-		DDF100000000000000000002 /* OpenClawTalkRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDF100000000000000000001 /* OpenClawTalkRelay.swift */; };
-		DDF100000000000000000003 /* OpenClawTalkRelay.swift in Sources (watch) */ = {isa = PBXBuildFile; fileRef = DDF100000000000000000001 /* OpenClawTalkRelay.swift */; };
 		DDC1B0000000000000000010 /* LiveVoiceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDC1B000000000000000000F /* LiveVoiceService.swift */; };
 		DDC1B0000000000000000012 /* LiveVoiceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDC1B0000000000000000011 /* LiveVoiceView.swift */; };
 		DDC1B0000000000000000031 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDC1B0000000000000000030 /* QRScannerView.swift */; };
 		DDC1B0000000000000000014 /* OpenClawNodeService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDC1B0000000000000000013 /* OpenClawNodeService.swift */; };
 		DDC1C0000000000000000090 /* OpenClawNodeService.swift in Sources (watch) */ = {isa = PBXBuildFile; fileRef = DDC1B0000000000000000013 /* OpenClawNodeService.swift */; };
-		DDC1B0000000000000000022 /* WSClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDC1B0000000000000000021 /* WSClient.swift */; };
-		DDC1C0000000000000000098 /* WSClient.swift in Sources (watch) */ = {isa = PBXBuildFile; fileRef = DDC1B0000000000000000021 /* WSClient.swift */; };
 		DDC1B0000000000000000016 /* WatchBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDC1B0000000000000000015 /* WatchBridge.swift */; };
 		DDC1C0000000000000000091 /* WatchBridge.swift in Sources (watch) */ = {isa = PBXBuildFile; fileRef = DDC1B0000000000000000015 /* WatchBridge.swift */; };
 		DDC1C0000000000000000092 /* LiveVoiceService.swift in Sources (watch) */ = {isa = PBXBuildFile; fileRef = DDC1B000000000000000000F /* LiveVoiceService.swift */; };
@@ -216,6 +213,8 @@
 		DDC1B0000000000000000018 /* PTTChannelService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDC1B0000000000000000017 /* PTTChannelService.swift */; };
 		DDC1B000000000000000001A /* NodeDiscoveryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDC1B0000000000000000019 /* NodeDiscoveryService.swift */; };
 		DDC1C0000000000000000097 /* NodeDiscoveryService.swift in Sources (watch) */ = {isa = PBXBuildFile; fileRef = DDC1B0000000000000000019 /* NodeDiscoveryService.swift */; };
+		AGEC00000000000000000004 /* AgentCore in Frameworks */ = {isa = PBXBuildFile; productRef = AGEC00000000000000000002 /* AgentCore */; };
+		AGEC00000000000000000005 /* AgentCore in Frameworks */ = {isa = PBXBuildFile; productRef = AGEC00000000000000000003 /* AgentCore */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -330,6 +329,7 @@
 		A080D8952CD64B1700920564 /* ChatListPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatListPage.swift; sourceTree = "<group>"; };
 		A080D8962CD64B1700920564 /* ChatListViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatListViewModel.swift; sourceTree = "<group>"; };
 		A080D8982CD64B1700920564 /* HomePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomePage.swift; sourceTree = "<group>"; };
+		D12C00000000000000000001 /* WatchAgentConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchAgentConversation.swift; sourceTree = "<group>"; };
 		A080D8992CD64B1700920564 /* HomeViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeViewModel.swift; sourceTree = "<group>"; };
 		A080D89B2CD64B1700920564 /* LoginPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginPage.swift; sourceTree = "<group>"; };
 		A080D89C2CD64B1700920564 /* LoginViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginViewModel.swift; sourceTree = "<group>"; };
@@ -429,12 +429,10 @@
 		DDC1F0000000000000000031 /* ClawWatch-Share.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "ClawWatch-Share.entitlements"; sourceTree = "<group>"; };
 		DDC1B000000000000000000B /* AgentSettingsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSettingsScreen.swift; sourceTree = "<group>"; };
 		DDC1B000000000000000000D /* ContextPushService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextPushService.swift; sourceTree = "<group>"; };
-		DDF100000000000000000001 /* OpenClawTalkRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenClawTalkRelay.swift; sourceTree = "<group>"; };
 		DDC1B000000000000000000F /* LiveVoiceService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveVoiceService.swift; sourceTree = "<group>"; };
 		DDC1B0000000000000000011 /* LiveVoiceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveVoiceView.swift; sourceTree = "<group>"; };
 		DDC1B0000000000000000030 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
 		DDC1B0000000000000000013 /* OpenClawNodeService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenClawNodeService.swift; sourceTree = "<group>"; };
-		DDC1B0000000000000000021 /* WSClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WSClient.swift; sourceTree = "<group>"; };
 		DDC1B0000000000000000015 /* WatchBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBridge.swift; sourceTree = "<group>"; };
 		DDC1B0000000000000000017 /* PTTChannelService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PTTChannelService.swift; sourceTree = "<group>"; };
 		DDC1B0000000000000000019 /* NodeDiscoveryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NodeDiscoveryService.swift; sourceTree = "<group>"; };
@@ -457,6 +455,7 @@
 				A07D48DF2CC93D9900DC34EF /* DSWaveformImage in Frameworks */,
 				A06AE85F2CCAB812003282B2 /* SDWebImageWebPCoder in Frameworks */,
 				A0951E982C95CDFE00CF638C /* QRCode in Frameworks */,
+				AGEC00000000000000000004 /* AgentCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -467,6 +466,7 @@
 				DDC1A000000000000000000D /* TDLibKit in Frameworks */,
 				DDC1A000000000000000000E /* SwiftOGG in Frameworks */,
 				DDC1A000000000000000000F /* Gzip in Frameworks */,
+				AGEC00000000000000000005 /* AgentCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -773,6 +773,7 @@
 			children = (
 				A04ABE8D2CE117BB00641BC1 /* Subviews */,
 				A080D8982CD64B1700920564 /* HomePage.swift */,
+				D12C00000000000000000001 /* WatchAgentConversation.swift */,
 				A080D8992CD64B1700920564 /* HomeViewModel.swift */,
 			);
 			path = Home;
@@ -922,9 +923,7 @@
 				DDC1B0000000000000000017 /* PTTChannelService.swift */,
 				DDC1B0000000000000000015 /* WatchBridge.swift */,
 				DDC1B0000000000000000013 /* OpenClawNodeService.swift */,
-				DDC1B0000000000000000021 /* WSClient.swift */,
 				DDC1B000000000000000000F /* LiveVoiceService.swift */,
-				DDF100000000000000000001 /* OpenClawTalkRelay.swift */,
 				DDC1B0000000000000000011 /* LiveVoiceView.swift */,
 				DDC1B0000000000000000030 /* QRScannerView.swift */,
 				DDC1B000000000000000000D /* ContextPushService.swift */,
@@ -1020,6 +1019,7 @@
 				A06AE85E2CCAB812003282B2 /* SDWebImageWebPCoder */,
 				9BAA75DC2CD4EE370007B4E2 /* SDWebImageLottieCoder */,
 				9BAA75E32CD4F1620007B4E2 /* Gzip */,
+				AGEC00000000000000000002 /* AgentCore */,
 			);
 			productName = "Mercury Watch App";
 			productReference = A07438EC2BD10D2D00945CB5 /* Mercury Watch App.app */;
@@ -1048,6 +1048,7 @@
 				DDC1A000000000000000000A /* TDLibKit */,
 				DDC1A000000000000000000B /* SwiftOGG */,
 				DDC1A000000000000000000C /* Gzip */,
+				AGEC00000000000000000003 /* AgentCore */,
 			);
 			productName = "ClawWatch iOS";
 			productReference = DDC1A0000000000000000002 /* ClawWatch.app */;
@@ -1145,6 +1146,7 @@
 				A06AE85D2CCAB812003282B2 /* XCRemoteSwiftPackageReference "SDWebImageWebPCoder" */,
 				9BAA75DB2CD4EE370007B4E2 /* XCRemoteSwiftPackageReference "SDWebImageLottieCoder" */,
 				9BAA75E22CD4F1620007B4E2 /* XCRemoteSwiftPackageReference "GzipSwift" */,
+				AGEC00000000000000000001 /* XCLocalSwiftPackageReference "Packages/AgentCore" */,
 			);
 			productRefGroup = A07438E72BD10D2D00945CB5 /* Products */;
 			projectDirPath = "";
@@ -1218,10 +1220,8 @@
 			files = (
 				DDC1C0000000000000000097 /* NodeDiscoveryService.swift in Sources (watch) */,
 				DDC1C0000000000000000092 /* LiveVoiceService.swift in Sources (watch) */,
-				DDF100000000000000000003 /* OpenClawTalkRelay.swift in Sources (watch) */,
 				DDC1C0000000000000000091 /* WatchBridge.swift in Sources (watch) */,
 				DDC1C0000000000000000090 /* OpenClawNodeService.swift in Sources (watch) */,
-				DDC1C0000000000000000098 /* WSClient.swift in Sources (watch) */,
 				9B0B6CBC2CD679A600BB6A94 /* StepView.swift in Sources */,
 				A080D8E22CDC0B1800920564 /* VoiceNoteView.swift in Sources */,
 				A04ABE5A2CE015F800641BC1 /* VoiceNoteRecordSubpage.swift in Sources */,
@@ -1307,6 +1307,7 @@
 				A080D8A52CD64B1700920564 /* ChatListPage.swift in Sources */,
 				9B190E622D56B19E0045D311 /* InputCtaView.swift in Sources */,
 				A080D8A62CD64B1700920564 /* HomePage.swift in Sources */,
+				D12C00000000000000000002 /* WatchAgentConversation.swift in Sources */,
 				A080D8A72CD64B1700920564 /* SettingsViewModel.swift in Sources */,
 				A080D8A82CD64B1700920564 /* SettingsPage.swift in Sources */,
 				A080D8A92CD64B1700920564 /* LoginPage.swift in Sources */,
@@ -1345,9 +1346,7 @@
 				DDC1C0000000000000000094 /* PTTService.swift in Sources (ios) */,
 				DDC1B0000000000000000016 /* WatchBridge.swift in Sources */,
 				DDC1B0000000000000000014 /* OpenClawNodeService.swift in Sources */,
-				DDC1B0000000000000000022 /* WSClient.swift in Sources */,
 				DDC1B0000000000000000010 /* LiveVoiceService.swift in Sources */,
-				DDF100000000000000000002 /* OpenClawTalkRelay.swift in Sources */,
 				DDC1B0000000000000000012 /* LiveVoiceView.swift in Sources */,
 				DDC1B0000000000000000031 /* QRScannerView.swift in Sources */,
 				DDC1B000000000000000000E /* ContextPushService.swift in Sources */,
@@ -1579,7 +1578,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "Mercury Watch App/Mercury Watch App.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_ASSET_PATHS = "\"Mercury Watch App/Preview Content\"";
 				DEVELOPMENT_TEAM = ADVQS8RXPZ;
 				ENABLE_PREVIEWS = YES;
@@ -1611,7 +1610,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "Mercury Watch App/Mercury Watch App.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_ASSET_PATHS = "\"Mercury Watch App/Preview Content\"";
 				DEVELOPMENT_TEAM = ADVQS8RXPZ;
 				ENABLE_PREVIEWS = YES;
@@ -1642,7 +1641,7 @@
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = ADVQS8RXPZ;
 				INFOPLIST_KEY_CFBundleDisplayName = AgentOnDemand;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
@@ -1659,7 +1658,7 @@
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = ADVQS8RXPZ;
 				INFOPLIST_KEY_CFBundleDisplayName = AgentOnDemand;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
@@ -1679,7 +1678,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "ClawWatch iOS/ClawWatch-iOS.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = ADVQS8RXPZ;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -1711,7 +1710,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "ClawWatch iOS/ClawWatch-iOS.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = ADVQS8RXPZ;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -1742,7 +1741,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = "ClawWatch Widget/ClawWatch-Widget.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = ADVQS8RXPZ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "ClawWatch Widget/Info.plist";
@@ -1770,7 +1769,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = "ClawWatch Widget/ClawWatch-Widget.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = ADVQS8RXPZ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "ClawWatch Widget/Info.plist";
@@ -1798,7 +1797,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = ADVQS8RXPZ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "ClawWatch NotificationService/Info.plist";
@@ -1824,7 +1823,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = ADVQS8RXPZ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "ClawWatch NotificationService/Info.plist";
@@ -1852,7 +1851,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = "ClawWatch Share/ClawWatch-Share.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = ADVQS8RXPZ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "ClawWatch Share/Info.plist";
@@ -1879,7 +1878,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = "ClawWatch Share/ClawWatch-Share.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = ADVQS8RXPZ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "ClawWatch Share/Info.plist";
@@ -1969,6 +1968,13 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		AGEC00000000000000000001 /* XCLocalSwiftPackageReference "Packages/AgentCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/AgentCore;
+		};
+/* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
 		9BAA75DB2CD4EE370007B4E2 /* XCRemoteSwiftPackageReference "SDWebImageLottieCoder" */ = {
@@ -2100,6 +2106,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 9BAA75E22CD4F1620007B4E2 /* XCRemoteSwiftPackageReference "GzipSwift" */;
 			productName = Gzip;
+		};
+		AGEC00000000000000000002 /* AgentCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AGEC00000000000000000001 /* XCLocalSwiftPackageReference "Packages/AgentCore" */;
+			productName = AgentCore;
+		};
+		AGEC00000000000000000003 /* AgentCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AGEC00000000000000000001 /* XCLocalSwiftPackageReference "Packages/AgentCore" */;
+			productName = AgentCore;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

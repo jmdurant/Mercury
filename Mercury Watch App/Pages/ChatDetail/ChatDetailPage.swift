@@ -11,6 +11,8 @@ struct ChatDetailPage: View {
     
     @State private var vm: ChatDetailViewModel
     
+    @State private var showLiveVoice = false
+
     init(chatId: Int64) {
         let model: ChatDetailViewModel = AppState.shared.isMock
             ? ChatDetailViewModelMock()
@@ -164,6 +166,11 @@ struct ChatDetailPage: View {
                 )
             }
         }
+        .sheet(isPresented: $showLiveVoice) {
+            NavigationStack {
+                WatchAgentConversation(chatId: vm.chatId, chatTitle: vm.chatName ?? "")
+            }
+        }
         .sheet(isPresented: $vm.showPTTView) {
             if let sendService = vm.sendService {
                 PTTTalkSubpage(
@@ -231,6 +238,11 @@ struct ChatDetailPage: View {
     
     @ViewBuilder
     func toolbarActions() -> some View {
+        if vm.isAssistantChat || !LiveVoiceService.shared.agentId(forChat: vm.chatId).isEmpty
+            || OpenClawNodeService.shared.agent(forChatTitle: vm.chatName ?? "") != nil {
+            Button("Talk to Agent", systemImage: "waveform") { showLiveVoice = true }
+        }
+
         if vm.canSendText ?? false {
             Button("Quick", systemImage: "bolt.fill") {
                 vm.showQuickReply = true

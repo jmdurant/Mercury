@@ -52,6 +52,29 @@ struct AgentRegression {
         check(StatusDataService.calls.contains("getCurrentHeartRate"), "Allowed health query should still work")
         let result = await WatchBridge.runWatchCommand("watch.heart")
         check(result["bpm"] as? Int == 72, "Allowed watch relay should work")
+
+        // Security hardening checks: URL allowlist, NL default off, deduplicated NL matching, Keychain migration
+        check(!AutoResponderStore.isNaturalLanguageEnabled, "Natural-language auto-replies must default to off")
+        check(AutoResponderStore.allowedOpenURL("https://example.com/path") != nil, "HTTPS URL must be allowed")
+        check(AutoResponderStore.allowedOpenURL("http://example.com") != nil, "HTTP URL must be allowed")
+        for blocked in ["tel:5551234", "facetime://alice", "sms:5551234", "file:///etc/passwd", "javascript:alert(1)", "https://"] {
+            check(AutoResponderStore.allowedOpenURL(blocked) == nil, "Unsafe URL must be rejected: \(blocked)")
+        }
+        StatusDataService.calls = []
+        _ = await responder.query("how did you sleep")
+        check(StatusDataService.calls == ["buildSleepStatus"], "Sleep query must not fire duplicate sleep lookups")
+        StatusDataService.calls = []
+        _ = await responder.query("what is the temperature outside")
+        check(StatusDataService.calls == ["buildWeatherStatus"], "Weather temperature query must not also read wrist temp")
+
+        // Legacy plaintext token migration into Keychain + scrubbing
+        KeychainService.values.removeValue(forKey: "agentToken")
+        UserDefaults.standard.set("LEGACY_CMD_TOKEN", forKey: "agentToken")
+        check(AutoResponderStore.token == "LEGACY_CMD_TOKEN", "Legacy command token should migrate")
+        check(UserDefaults.standard.string(forKey: "agentToken") == nil, "Legacy plaintext command token must be scrubbed")
+        check(KeychainService.loadString(forKey: "agentToken") == "LEGACY_CMD_TOKEN", "Migrated command token must live in Keychain")
+        AutoResponderStore.token = nil
+        check(KeychainService.loadString(forKey: "agentToken") == nil, "Clearing token must remove it from Keychain")
     }
 
     @MainActor static func testNode() async {
@@ -124,6 +147,38 @@ struct AgentRegression {
         check(retried && node.status == .connecting, "A timed-out handshake must reconnect")
         node.stop(disableAutoConnect: false)
         check(node.isAutoConnect, "Temporary watch suspension must preserve automatic reconnect")
+        node.stop()
+
+        // OpenClaw token migration from legacy plaintext stores into Keychain
+        KeychainService.values.removeValue(forKey: "ocGatewayToken")
+        KeychainService.values.removeValue(forKey: "ocDeviceToken")
+        TestKeyValueStore.default.set("LEGACY_GW_TOKEN", forKey: "ocGatewayToken")
+        UserDefaults.standard.set("LEGACY_DEV_TOKEN", forKey: "ocDeviceToken")
+        check(node.token == "LEGACY_GW_TOKEN", "Legacy gateway token must migrate to Keychain")
+        check(TestKeyValueStore.default.string(forKey: "ocGatewayToken") == nil, "Legacy iCloud KV gateway token must be scrubbed")
+        check(node.deviceToken == "LEGACY_DEV_TOKEN", "Legacy device token must migrate to Keychain")
+        check(UserDefaults.standard.string(forKey: "ocDeviceToken") == nil, "Legacy UserDefaults device token must be scrubbed")
+        node.resetSetup()
+        check(KeychainService.loadString(forKey: "ocGatewayToken", synchronizable: true) == nil, "resetSetup must clear Keychain gateway token")
+        check(KeychainService.loadString(forKey: "ocDeviceToken") == nil, "resetSetup must clear Keychain device token")
+
+        // Proactive Wi-Fi <-> Cellular failover via NWPathMonitor handler
+        node.gatewayURL = "ws://192.168.1.50:18789"
+        node.remoteURL = "wss://tunnel.test"
+        node.start()
+        let beforeSwitch = WSClient.instances.last!
+        hello(beforeSwitch)
+        node.handleNetworkPathChange(satisfied: true, isLocalInterface: true)
+        if node.status != .connected { hello(WSClient.instances.last!) }
+        let wifiSocket = WSClient.instances.last!
+        node.handleNetworkPathChange(satisfied: true, isLocalInterface: false)
+        let cellularSocket = WSClient.instances.last!
+        check(cellularSocket !== wifiSocket && wifiSocket.closed, "Leaving Wi-Fi must immediately re-dial the failover route")
+        check(node.connectedViaRemote, "Cellular failover must use remoteURL")
+        hello(cellularSocket)
+        node.handleNetworkPathChange(satisfied: true, isLocalInterface: true)
+        let backHomeSocket = WSClient.instances.last!
+        check(backHomeSocket !== cellularSocket && cellularSocket.closed, "Returning to Wi-Fi must recheck LAN gateway")
         node.stop()
     }
 

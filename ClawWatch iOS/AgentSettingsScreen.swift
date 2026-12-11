@@ -231,6 +231,12 @@ struct AgentSettingsScreen: View {
                             AutoResponderStore.token = token.isEmpty ? nil : token
                         }
 
+                        Toggle("Natural-language replies", isOn: Binding(
+                            get: { AutoResponderStore.isNaturalLanguageEnabled },
+                            set: { AutoResponderStore.isNaturalLanguageEnabled = $0 }))
+                        Text("Off by default so normal AI replies don’t trigger sensor loops. Explicit #commands always work.")
+                            .font(.caption2).foregroundStyle(.secondary)
+
                         Toggle("Push arrival/departure", isOn: Binding(
                             get: { AutoResponderStore.isContextPushEnabled },
                             set: {

@@ -1,0 +1,382 @@
+import Foundation
+import AgentCore
+
+/// Cross-platform WebSocket transport backed by OkHttp on Android (via Skip Fuse
+/// `AndroidPlatform`) and Network.framework `WSClient` on Apple preflight builds.
+final class PlatformWebSocket: WebSocketTransport {
+    var onOpen: (() -> Void)?
+    var onText: ((String) -> Void)?
+    var onData: ((Data) -> Void)?
+    var onClose: ((String?) -> Void)?
+    var onWaiting: ((String) -> Void)?
+
+    #if os(Android)
+    private let id = UUID().uuidString
+    private var isOpenOrConnecting = false
+
+    private static var registry: [String: PlatformWebSocket] = [:]
+    private static var initialized = false
+
+    private static func ensureInitialized() {
+        guard !initialized else { return }
+        initialized = true
+        AndroidPlatform.shared.setWebSocketEventHandler { id, kind, payload in
+            guard let socket = registry[id] else { return }
+            switch kind {
+            case "open":
+                socket.onOpen?()
+            case "text":
+                socket.onText?(payload)
+            case "binary":
+                if let data = Data(base64Encoded: payload) {
+                    socket.onData?(data)
+                }
+            case "close":
+                registry.removeValue(forKey: id)
+                socket.isOpenOrConnecting = false
+                socket.onClose?(payload.isEmpty ? nil : payload)
+            default:
+                break
+            }
+        }
+    }
+
+    func connect(url: URL, headers: [(String, String)]) {
+        guard OpenClawNetworkPolicy.validWebSocketURL(url.absoluteString) != nil else {
+            onClose?("bad url")
+            return
+        }
+        Self.ensureInitialized()
+        close()
+        Self.registry[id] = self
+        isOpenOrConnecting = true
+        var headersJSON = ""
+        if !headers.isEmpty,
+           let data = try? JSONSerialization.data(withJSONObject: headers.map { [$0.0, $0.1] }),
+           let json = String(data: data, encoding: .utf8) {
+            headersJSON = json
+        }
+        AndroidPlatform.shared.connectWebSocket(id: id, url: url.absoluteString, headersJSON: headersJSON)
+    }
+
+    func sendText(_ string: String) {
+        guard isOpenOrConnecting else { return }
+        AndroidPlatform.shared.sendWebSocketText(id: id, text: string)
+    }
+
+    func sendData(_ data: Data) {
+        guard isOpenOrConnecting else { return }
+        AndroidPlatform.shared.sendWebSocketBinaryBase64(id: id, base64: data.base64EncodedString())
+    }
+
+    func close() {
+        isOpenOrConnecting = false
+        Self.registry.removeValue(forKey: id)
+        AndroidPlatform.shared.closeWebSocket(id: id)
+    }
+    #else
+    private let client = WSClient()
+
+    func connect(url: URL, headers: [(String, String)]) {
+        client.onOpen = { [weak self] in self?.onOpen?() }
+        client.onText = { [weak self] in self?.onText?($0) }
+        client.onData = { [weak self] in self?.onData?($0) }
+        client.onClose = { [weak self] in self?.onClose?($0) }
+        client.onWaiting = { [weak self] in self?.onWaiting?($0) }
+        client.connect(url: url, headers: headers)
+    }
+
+    func sendText(_ string: String) { client.sendText(string) }
+    func sendData(_ data: Data) { client.sendData(data) }
+    func close() { client.close() }
+    #endif
+}
+
+enum PlatformSecrets {
+    static func load(_ key: String) -> String {
+        #if os(Android)
+        return AndroidPlatform.shared.loadSecret(key)
+        #else
+        return UserDefaults.standard.string(forKey: "secret_\(key)") ?? ""
+        #endif
+    }
+
+    static func save(_ key: String, value: String) {
+        #if os(Android)
+        AndroidPlatform.shared.saveSecret(key, value: value)
+        #else
+        if value.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "secret_\(key)")
+        } else {
+            UserDefaults.standard.set(value, forKey: "secret_\(key)")
+        }
+        #endif
+    }
+
+    static func delete(_ key: String) {
+        #if os(Android)
+        AndroidPlatform.shared.deleteSecret(key)
+        #else
+        UserDefaults.standard.removeObject(forKey: "secret_\(key)")
+        #endif
+    }
+}
+
+enum PlatformAudio {
+    static func start(
+        inputRate: Int,
+        outputRate: Int,
+        onCaptured: @escaping (String, Double) -> Void,
+        onPlaybackDone: @escaping (Int) -> Void
+    ) -> String {
+        #if os(Android)
+        return AndroidPlatform.shared.startVoiceAudio(
+            inputRate: inputRate,
+            outputRate: outputRate,
+            onCaptured: onCaptured,
+            onPlaybackDone: onPlaybackDone
+        )
+        #else
+        return ""
+        #endif
+    }
+
+    static func playBase64(_ base64: String, sequence: Int) {
+        #if os(Android)
+        AndroidPlatform.shared.playVoiceBase64(base64, sequence: sequence)
+        #endif
+    }
+
+    static func clearPlayback() {
+        #if os(Android)
+        AndroidPlatform.shared.clearVoicePlayback()
+        #endif
+    }
+
+    static func stop() {
+        #if os(Android)
+        AndroidPlatform.shared.stopVoiceAudio()
+        #endif
+    }
+}
+
+enum PlatformSensors {
+    static func requestPermissions() {
+        #if os(Android)
+        AndroidPlatform.shared.requestPermissions()
+        #endif
+    }
+
+    static func batterySummary() -> String? {
+        #if os(Android)
+        let s = AndroidPlatform.shared.batterySummary()
+        return s.isEmpty ? nil : s
+        #else
+        return "Battery: 100%"
+        #endif
+    }
+
+    static func deviceModel() -> String {
+        #if os(Android)
+        let m = AndroidPlatform.shared.deviceModel()
+        return m.isEmpty ? "Android" : m
+        #else
+        return "Apple Preview"
+        #endif
+    }
+
+    static func lastKnownLocation() -> (lat: Double, lon: Double)? {
+        #if os(Android)
+        let raw = AndroidPlatform.shared.lastKnownLocation()
+        let parts = raw.split(separator: ",")
+        guard parts.count == 2, let lat = Double(parts[0]), let lon = Double(parts[1]) else { return nil }
+        return (lat, lon)
+        #else
+        return nil
+        #endif
+    }
+
+    @discardableResult
+    static func postNotification(title: String, body: String, critical: Bool) -> Bool {
+        #if os(Android)
+        return AndroidPlatform.shared.postNotification(title: title, body: body, critical: critical)
+        #else
+        return true
+        #endif
+    }
+
+    static func startGatewayDiscovery(_ onFound: @escaping (String, String, Bool) -> Void) {
+        #if os(Android)
+        AndroidPlatform.shared.startGatewayDiscovery(onFound)
+        #endif
+    }
+
+    static func stopGatewayDiscovery() {
+        #if os(Android)
+        AndroidPlatform.shared.stopGatewayDiscovery()
+        #endif
+    }
+
+    static func scanQRCode(_ onResult: @escaping (String) -> Void) {
+        #if os(Android)
+        AndroidPlatform.shared.scanQRCode(onResult)
+        #else
+        onResult("")
+        #endif
+    }
+
+    @discardableResult
+    static func openExternalURL(_ url: String) -> Bool {
+        #if os(Android)
+        return AndroidPlatform.shared.openExternalURL(url)
+        #else
+        return false
+        #endif
+    }
+
+    static func defaultTelegramApiId() -> Int {
+        #if os(Android)
+        return AndroidPlatform.shared.defaultTelegramApiId()
+        #else
+        return 0
+        #endif
+    }
+
+    static func defaultTelegramApiHash() -> String {
+        #if os(Android)
+        return AndroidPlatform.shared.defaultTelegramApiHash()
+        #else
+        return ""
+        #endif
+    }
+
+    static func isHealthConnectAvailable() -> Bool {
+        #if os(Android)
+        return AndroidPlatform.shared.isHealthConnectAvailable()
+        #else
+        return false
+        #endif
+    }
+
+    static func latestHeartRateBpm() -> Int? {
+        #if os(Android)
+        let bpm = AndroidPlatform.shared.latestHeartRateBpm()
+        return bpm >= 0 ? bpm : nil
+        #else
+        return nil
+        #endif
+    }
+
+    static func todaySteps() -> Int? {
+        #if os(Android)
+        let steps = AndroidPlatform.shared.todaySteps()
+        return steps >= 0 ? steps : nil
+        #else
+        return nil
+        #endif
+    }
+
+    static func sleepSummary() -> String? {
+        #if os(Android)
+        let s = AndroidPlatform.shared.sleepSummary()
+        return s.isEmpty ? nil : s
+        #else
+        return nil
+        #endif
+    }
+
+    static func calendarSummary() -> String? {
+        #if os(Android)
+        let s = AndroidPlatform.shared.calendarSummary()
+        return s.isEmpty ? nil : s
+        #else
+        return nil
+        #endif
+    }
+
+    static func healthJsonSnapshot() -> String {
+        #if os(Android)
+        return AndroidPlatform.shared.healthJsonSnapshot()
+        #else
+        return "{}"
+        #endif
+    }
+}
+
+enum PlatformTelegram {
+    static func setEventHandler(_ handler: @escaping (String, String) -> Void) {
+        #if os(Android)
+        AndroidPlatform.shared.setTdlibEventHandler(handler)
+        #endif
+    }
+
+    static func start(apiId: Int, apiHash: String) {
+        #if os(Android)
+        AndroidPlatform.shared.startTdlib(apiId: apiId, apiHash: apiHash)
+        #endif
+    }
+
+    static func submitPhone(_ phone: String) {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibSubmitPhone(phone)
+        #endif
+    }
+
+    static func submitCode(_ code: String) {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibSubmitCode(code)
+        #endif
+    }
+
+    static func submitPassword(_ password: String) {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibSubmitPassword(password)
+        #endif
+    }
+
+    static func logOut() {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibLogOut()
+        #endif
+    }
+
+    static func loadChats(limit: Int = 50, onResult: @escaping (String) -> Void) {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibLoadChats(limit: limit, onResult: onResult)
+        #else
+        onResult("[]")
+        #endif
+    }
+
+    static func loadHistory(chatId: Int64, limit: Int = 40, onResult: @escaping (String) -> Void) {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibLoadHistory(chatId: chatId, limit: limit, onResult: onResult)
+        #else
+        onResult("[]")
+        #endif
+    }
+
+    static func sendText(chatId: Int64, text: String) {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibSendText(chatId: chatId, text: text)
+        #endif
+    }
+
+    static func openChat(_ chatId: Int64) {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibOpenChat(chatId)
+        #endif
+    }
+
+    static func closeChat(_ chatId: Int64) {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibCloseChat(chatId)
+        #endif
+    }
+
+    static func markRead(chatId: Int64, messageId: Int64) {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibMarkRead(chatId: chatId, messageId: messageId)
+        #endif
+    }
+}

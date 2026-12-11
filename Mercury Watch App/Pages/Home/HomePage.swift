@@ -27,6 +27,12 @@ struct HomePage: View {
                     UserCellView(model: vm.userCellModel)
                 }
                 
+                NavigationLink {
+                    WatchAgentConversation()
+                } label: {
+                    Label("Talk to Agent", systemImage: "waveform")
+                }
+
                 Section {
                     ForEach(AppState.shared.folders, id: \.self) { folder in
                         NavigationLink(value: folder) {

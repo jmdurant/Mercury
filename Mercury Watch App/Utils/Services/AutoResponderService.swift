@@ -164,42 +164,51 @@ class AutoResponderService: TDLibManagerProtocol {
 
                 var context: [String] = []
 
-                // Profile-specific enhanced context
+                // Profile-specific enhanced context (honouring per-category consent)
                 switch profile.id {
                 case "sleep":
-                    if let sleepCtx = await StatusDataService.buildSleepContextStatus() {
+                    if AutoResponderStore.isConsented(.health),
+                       let sleepCtx = await StatusDataService.buildSleepContextStatus() {
                         context.append(sleepCtx)
                     }
                 case "driving":
-                    if let driveCtx = await StatusDataService.buildDrivingContextStatus() {
+                    if AutoResponderStore.isConsented(.location),
+                       AutoResponderStore.isConsented(.calendar),
+                       let driveCtx = await StatusDataService.buildDrivingContextStatus() {
                         context.append(driveCtx)
                     }
                 case "work":
-                    if let availability = await StatusDataService.buildWorkAvailabilityStatus() {
+                    if AutoResponderStore.isConsented(.calendar),
+                       let availability = await StatusDataService.buildWorkAvailabilityStatus() {
                         context.append(availability)
                     }
                 case "workout":
-                    if let workoutCtx = await StatusDataService.buildWorkoutContextStatus() {
+                    if AutoResponderStore.isConsented(.health),
+                       let workoutCtx = await StatusDataService.buildWorkoutContextStatus() {
                         context.append(workoutCtx)
                     }
                 default:
                     break
                 }
 
-                // Generic context from profile toggles
+                // Generic context from profile toggles (honouring per-category consent)
                 if profile.includeCalendar, profile.id != "work",
+                   AutoResponderStore.isConsented(.calendar),
                    let cal = await StatusDataService.buildCalendarStatus() {
                     context.append(cal)
                 }
                 if profile.includeWorkout, profile.id != "workout",
+                   AutoResponderStore.isConsented(.health),
                    let workout = await StatusDataService.buildWorkoutStatus() {
                     context.append(workout)
                 }
                 if profile.includeHealth,
+                   AutoResponderStore.isConsented(.health),
                    let health = await StatusDataService.buildHealthStatus() {
                     context.append(health)
                 }
                 if profile.includeLocation, profile.id != "driving",
+                   AutoResponderStore.isConsented(.location),
                    let loc = await StatusDataService.buildLocationStatus() {
                     context.append(loc)
                 }
@@ -237,8 +246,11 @@ class AutoResponderService: TDLibManagerProtocol {
 
         let text = rawText.lowercased().trimmingCharacters(in: .whitespaces)
 
-        // Check for silent tags — suppress notification and auto-respond
+        // Check for silent tags — suppress notification and auto-respond.
+        // Non-tagged messages only auto-respond when natural-language mode is
+        // explicitly enabled, preventing accidental loops on normal AI replies.
         let isSilent = text.hasPrefix("#")
+        guard isSilent || AutoResponderStore.isNaturalLanguageEnabled else { return }
         if isSilent {
             suppressNotification(messageId: message.id, chatId: chatId)
         }
@@ -321,10 +333,10 @@ class AutoResponderService: TDLibManagerProtocol {
                 response = await SystemActionService.call(userName: who)
             } else if text.hasPrefix("#open ") {
                 let raw = String(rawText.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-                if let url = URL(string: raw) {
+                if let url = AutoResponderStore.allowedOpenURL(raw) {
                     await SystemActionService.open(url)
-                    response = "Opening \(raw)"
-                } else { response = "Invalid URL" }
+                    response = "Opening \(url.absoluteString)"
+                } else { response = "Only http:// and https:// URLs are allowed" }
             } else if text.hasPrefix("#alert ") {
                 let msg = String(rawText.dropFirst(7)).trimmingCharacters(in: .whitespaces)
                 AgentAlertService.raise(msg, critical: true)
@@ -358,7 +370,11 @@ class AutoResponderService: TDLibManagerProtocol {
             } else if text == "#help" {
                 response = """
                 Available commands:
+                Read / status:
                 #status — Full status dump
+                #json — Parseable JSON snapshot
+                #capabilities — Device capabilities & commands
+                #session — Stable device session id
                 #health — Steps, calories, heart rate
                 #heart — Heart rate
                 #steps — Step count
@@ -369,7 +385,7 @@ class AutoResponderService: TDLibManagerProtocol {
                 #calendar — Calendar/availability
                 #location — Current location
                 #weather — Weather conditions
-                #music — Now playing
+                #music — Now playing (or #music <song>)
                 #battery — Battery level
                 #focus — Focus mode status
                 #noise — Ambient noise
@@ -380,6 +396,14 @@ class AutoResponderService: TDLibManagerProtocol {
                 #respiratory — Respiratory rate
                 #reminder — Next reminder
                 #altitude — Altitude
+                Actions & alerts:
+                #navigate <place> — Open Maps directions
+                #play <song> — Open song in Apple Music
+                #remind <text> — Create a reminder (iPhone)
+                #call <name> — Start a Telegram call
+                #open <https://url> — Open a web link
+                #alert <text> — Critical notification
+                #notify <text> — Time-sensitive notification
                 """
             } else if text.hasPrefix("#") {
                 // Unknown tag — ignore silently
@@ -477,15 +501,17 @@ class AutoResponderService: TDLibManagerProtocol {
             }
         }
 
-        if matches(text, keywords: ["busy", "calendar", "schedule", "meeting", "free", "available"], requiring: [.calendar]) {
+        if matches(text, keywords: ["busy", "calendar", "schedule", "meeting"], requiring: [.calendar]) {
             if let cal = await StatusDataService.buildCalendarStatus() {
                 responses.append(cal)
             }
         }
 
-        if matches(text, keywords: ["sleep", "slept", "rest", "how did you sleep"], requiring: [.health]) {
+        if matches(text, keywords: ["sleep", "slept", "rest", "how did you sleep", "when did you go to bed", "bedtime"], requiring: [.health]) {
             if let sleep = await StatusDataService.buildSleepStatus() {
                 responses.append(sleep)
+            } else if let sleepCtx = await StatusDataService.buildSleepContextStatus() {
+                responses.append(sleepCtx)
             }
         }
 
@@ -531,7 +557,7 @@ class AutoResponderService: TDLibManagerProtocol {
             }
         }
 
-        if matches(text, keywords: ["temperature", "wrist temp", "body temp"], requiring: [.health]) {
+        if matches(text, keywords: ["wrist temp", "body temp", "wrist temperature"], requiring: [.health]) {
             if let temp = await StatusDataService.buildWristTemperatureStatus() {
                 responses.append(temp)
             }
@@ -584,12 +610,6 @@ class AutoResponderService: TDLibManagerProtocol {
         if matches(text, keywords: ["driving", "commute", "eta", "how long", "when will you arrive", "where are you heading"], requiring: [.location, .calendar]) {
             if let drive = await StatusDataService.buildDrivingContextStatus() {
                 responses.append(drive)
-            }
-        }
-
-        if matches(text, keywords: ["sleep", "slept", "rest", "how did you sleep", "when did you go to bed", "bedtime"], requiring: [.health]) {
-            if let sleep = await StatusDataService.buildSleepContextStatus() {
-                responses.append(sleep)
             }
         }
 

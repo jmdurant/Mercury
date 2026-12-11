@@ -1,0 +1,198 @@
+#if SKIP
+import Foundation
+
+/// Thin Skip Fuse Swift-to-Kotlin bridge for Android-only APIs:
+/// OkHttp WebSockets, AudioRecord/AudioTrack 24 kHz PCM16, NsdManager,
+/// Android Keystore EncryptedSharedPreferences, Battery, Location, Notifications.
+public final class AndroidPlatform {
+    public static let shared = AndroidPlatform()
+    private init() {}
+
+    // MARK: - WebSockets (OkHttp)
+
+    public func setWebSocketEventHandler(_ handler: @escaping (String, String, String) -> Void) {
+        AndroidWebSocketHelper.setEventCallback(handler)
+    }
+
+    public func connectWebSocket(id: String, url: String, headersJSON: String) {
+        AndroidWebSocketHelper.connect(id, url, headersJSON)
+    }
+
+    public func sendWebSocketText(id: String, text: String) {
+        AndroidWebSocketHelper.sendText(id, text)
+    }
+
+    public func sendWebSocketBinaryBase64(id: String, base64: String) {
+        AndroidWebSocketHelper.sendBinaryBase64(id, base64)
+    }
+
+    public func closeWebSocket(id: String) {
+        AndroidWebSocketHelper.close(id)
+    }
+
+    // MARK: - Voice Audio (AudioRecord + AcousticEchoCanceler + AudioTrack)
+
+    public func startVoiceAudio(
+        inputRate: Int,
+        outputRate: Int,
+        onCaptured: @escaping (String, Double) -> Void,
+        onPlaybackDone: @escaping (Int) -> Void
+    ) -> String {
+        AndroidVoiceAudioHelper.start(
+            ProcessInfo.processInfo.androidContext,
+            inputRate,
+            outputRate,
+            onCaptured,
+            onPlaybackDone
+        )
+    }
+
+    public func playVoiceBase64(_ base64: String, sequence: Int) {
+        AndroidVoiceAudioHelper.playBase64(base64, sequence)
+    }
+
+    public func clearVoicePlayback() {
+        AndroidVoiceAudioHelper.clearPlayback()
+    }
+
+    public func stopVoiceAudio() {
+        AndroidVoiceAudioHelper.stop()
+    }
+
+    // MARK: - Encrypted Secret Store
+
+    public func loadSecret(_ key: String) -> String {
+        AndroidDeviceBridge.loadSecret(ProcessInfo.processInfo.androidContext, key)
+    }
+
+    public func saveSecret(_ key: String, value: String) {
+        AndroidDeviceBridge.saveSecret(ProcessInfo.processInfo.androidContext, key, value)
+    }
+
+    public func deleteSecret(_ key: String) {
+        AndroidDeviceBridge.deleteSecret(ProcessInfo.processInfo.androidContext, key)
+    }
+
+    // MARK: - Sensors, Discovery & Permissions
+
+    public func requestPermissions() {
+        AndroidDeviceBridge.requestRuntimePermissions()
+    }
+
+    public func batterySummary() -> String {
+        AndroidDeviceBridge.batterySummary(ProcessInfo.processInfo.androidContext)
+    }
+
+    public func deviceModel() -> String {
+        AndroidDeviceBridge.deviceModel()
+    }
+
+    public func lastKnownLocation() -> String {
+        AndroidDeviceBridge.lastKnownLocation(ProcessInfo.processInfo.androidContext)
+    }
+
+    public func postNotification(title: String, body: String, critical: Bool) -> Bool {
+        AndroidDeviceBridge.postNotification(ProcessInfo.processInfo.androidContext, title, body, critical)
+    }
+
+    public func startGatewayDiscovery(_ onFound: @escaping (String, String, Bool) -> Void) {
+        AndroidDeviceBridge.startGatewayDiscovery(ProcessInfo.processInfo.androidContext, onFound)
+    }
+
+    public func stopGatewayDiscovery() {
+        AndroidDeviceBridge.stopGatewayDiscovery()
+    }
+
+    // MARK: - QR Scanner, URLs & Health Connect
+
+    public func scanQRCode(_ onResult: @escaping (String) -> Void) {
+        AndroidDeviceBridge.scanQRCode(ProcessInfo.processInfo.androidContext, onResult)
+    }
+
+    public func openExternalURL(_ url: String) -> Bool {
+        AndroidDeviceBridge.openExternalURL(ProcessInfo.processInfo.androidContext, url)
+    }
+
+    public func defaultTelegramApiId() -> Int {
+        AndroidDeviceBridge.defaultTelegramApiId(ProcessInfo.processInfo.androidContext)
+    }
+
+    public func defaultTelegramApiHash() -> String {
+        AndroidDeviceBridge.defaultTelegramApiHash(ProcessInfo.processInfo.androidContext)
+    }
+
+    public func isHealthConnectAvailable() -> Bool {
+        AndroidHealthHelper.isAvailable(ProcessInfo.processInfo.androidContext)
+    }
+
+    public func latestHeartRateBpm() -> Int {
+        AndroidHealthHelper.latestHeartRateBpm(ProcessInfo.processInfo.androidContext)
+    }
+
+    public func todaySteps() -> Int {
+        AndroidHealthHelper.todaySteps(ProcessInfo.processInfo.androidContext)
+    }
+
+    public func sleepSummary() -> String {
+        AndroidHealthHelper.sleepSummary(ProcessInfo.processInfo.androidContext)
+    }
+
+    public func calendarSummary() -> String {
+        AndroidHealthHelper.calendarSummary(ProcessInfo.processInfo.androidContext)
+    }
+
+    public func healthJsonSnapshot() -> String {
+        AndroidHealthHelper.jsonSnapshot(ProcessInfo.processInfo.androidContext)
+    }
+
+    // MARK: - TDLib Telegram Client
+
+    public func setTdlibEventHandler(_ handler: @escaping (String, String) -> Void) {
+        AndroidTdlibHelper.setEventCallback(handler)
+    }
+
+    public func startTdlib(apiId: Int, apiHash: String) {
+        AndroidTdlibHelper.start(ProcessInfo.processInfo.androidContext, apiId, apiHash)
+    }
+
+    public func tdlibSubmitPhone(_ phone: String) {
+        AndroidTdlibHelper.submitPhone(phone)
+    }
+
+    public func tdlibSubmitCode(_ code: String) {
+        AndroidTdlibHelper.submitCode(code)
+    }
+
+    public func tdlibSubmitPassword(_ password: String) {
+        AndroidTdlibHelper.submitPassword(password)
+    }
+
+    public func tdlibLogOut() {
+        AndroidTdlibHelper.logOut()
+    }
+
+    public func tdlibLoadChats(limit: Int, onResult: @escaping (String) -> Void) {
+        AndroidTdlibHelper.loadChats(limit, onResult)
+    }
+
+    public func tdlibLoadHistory(chatId: Int64, limit: Int, onResult: @escaping (String) -> Void) {
+        AndroidTdlibHelper.loadHistory(chatId, limit, onResult)
+    }
+
+    public func tdlibSendText(chatId: Int64, text: String) {
+        AndroidTdlibHelper.sendText(chatId, text)
+    }
+
+    public func tdlibOpenChat(_ chatId: Int64) {
+        AndroidTdlibHelper.openChat(chatId)
+    }
+
+    public func tdlibCloseChat(_ chatId: Int64) {
+        AndroidTdlibHelper.closeChat(chatId)
+    }
+
+    public func tdlibMarkRead(chatId: Int64, messageId: Int64) {
+        AndroidTdlibHelper.markRead(chatId, messageId)
+    }
+}
+#endif

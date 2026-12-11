@@ -2,19 +2,26 @@
 //  ChatDetailScreen.swift
 //  ClawWatch iOS
 //
-//  Minimal chat detail on the shared services: text, photo (PHPicker),
-//  and canned quick replies.
+//  iOS chat detail on the shared TDLib services: Markdown & code-block
+//  rendering for agent replies, inline photos, inline voice note playback,
+//  inline keyboards, timestamps, photo send (PHPicker), and walkie-talkie.
 //
 
 import SwiftUI
 import PhotosUI
 import AVFoundation
 import TDLibKit
+import UIKit
 
 struct MessageRow: Identifiable {
     let id: Int64
     let text: String
+    let attributedText: AttributedString?
+    let date: Foundation.Date
     let isOutgoing: Bool
+    let photoFile: File?
+    let voiceFile: File?
+    let voiceDuration: Int
     let buttonRows: [[InlineKeyboardButton]]
 }
 
@@ -23,6 +30,7 @@ final class ChatDetailStore: TDLibManagerProtocol {
 
     let chatId: Int64
     var messages: [MessageRow] = []
+    var photoCache: [Int: UIImage] = [:]
     var sendService: SendMessageService?
     var autoDelete: AutoDeleteOption = .off
 
@@ -31,6 +39,12 @@ final class ChatDetailStore: TDLibManagerProtocol {
     var isPTTChat = false
     private var recorder: RecorderService?
     private var recURL: URL?
+
+    // Inline voice note playback
+    var playingMessageId: Int64?
+    var loadingVoiceMessageId: Int64?
+    private var activePlayer: PlayerService?
+    private var loadingPhotoIds: Set<Int> = []
 
     // Agent live voice — only offered in assistant chats
     let isAssistantChat: Bool
@@ -41,15 +55,25 @@ final class ChatDetailStore: TDLibManagerProtocol {
         self.isAssistantChat = AutoResponderStore.isAssistantChat(chatId)
         TDLibManager.shared.subscribe(self)
     }
-    deinit { TDLibManager.shared.unsubscribe(self) }
+    deinit {
+        activePlayer?.stopPlayingAudio()
+        TDLibManager.shared.unsubscribe(self)
+    }
 
     func updateHandler(update: Update) {
         switch update {
         case .updateNewMessage(let m) where m.message.chatId == chatId:
-            Task { @MainActor in append(m.message) }
+            Task { @MainActor in upsert(m.message) }
         case .updateMessageContent(let u) where u.chatId == chatId:
             // Streaming agent replies (and edits) change content in place.
             Task { @MainActor in updateContent(messageId: u.messageId, content: u.newContent) }
+        case .updateMessageSendSucceeded(let u) where u.message.chatId == chatId:
+            Task { @MainActor in replaceSentMessage(oldId: u.oldMessageId, with: u.message) }
+        case .updateDeleteMessages(let u) where u.chatId == chatId && u.isPermanent:
+            let deleted = Set(u.messageIds)
+            Task { @MainActor in
+                messages.removeAll { deleted.contains($0.id) }
+            }
         default:
             break
         }
@@ -57,26 +81,135 @@ final class ChatDetailStore: TDLibManagerProtocol {
     func connectionStateUpdate(state: ConnectionState) {}
     func authorizationStateUpdate(state: AuthorizationState) {}
 
-    @MainActor private func append(_ m: Message) {
-        messages.append(row(from: m))
+    @MainActor private func upsert(_ m: Message) {
+        let built = row(from: m)
+        if let idx = messages.firstIndex(where: { $0.id == m.id }) {
+            messages[idx] = built
+        } else {
+            messages.append(built)
+        }
+    }
+
+    @MainActor private func replaceSentMessage(oldId: Int64, with message: Message) {
+        let built = row(from: message)
+        if let idx = messages.firstIndex(where: { $0.id == oldId }) {
+            messages[idx] = built
+        } else if let idx = messages.firstIndex(where: { $0.id == message.id }) {
+            messages[idx] = built
+        }
     }
 
     @MainActor private func updateContent(messageId: Int64, content: MessageContent) {
         guard let idx = messages.firstIndex(where: { $0.id == messageId }) else { return }
         let old = messages[idx]
+        let parsed = Self.extractContent(content)
         messages[idx] = MessageRow(
             id: old.id,
-            text: String(content.description.characters),
+            text: parsed.text,
+            attributedText: parsed.attributedText,
+            date: old.date,
             isOutgoing: old.isOutgoing,
+            photoFile: parsed.photoFile,
+            voiceFile: parsed.voiceFile,
+            voiceDuration: parsed.voiceDuration,
             buttonRows: old.buttonRows)   // reply markup isn't in a content edit
     }
 
+    private static func extractContent(_ content: MessageContent) -> (
+        text: String,
+        attributedText: AttributedString?,
+        photoFile: File?,
+        voiceFile: File?,
+        voiceDuration: Int
+    ) {
+        switch content {
+        case .messageText(let msg):
+            let attr = msg.text.entities.isEmpty ? nil : msg.text.attributedString
+            return (msg.text.text, attr, nil, nil, 0)
+        case .messagePhoto(let msg):
+            let file = msg.photo.sizes.last?.photo
+            let caption = msg.caption.text
+            let attr = msg.caption.entities.isEmpty ? nil : msg.caption.attributedString
+            return (caption, attr, file, nil, 0)
+        case .messageVoiceNote(let msg):
+            let caption = msg.caption.text
+            let attr = msg.caption.entities.isEmpty ? nil : msg.caption.attributedString
+            return (caption, attr, nil, msg.voiceNote.voice, msg.voiceNote.duration)
+        default:
+            return (String(content.description.characters), nil, nil, nil, 0)
+        }
+    }
+
     private func row(from m: Message) -> MessageRow {
-        MessageRow(
+        let parsed = Self.extractContent(m.content)
+        return MessageRow(
             id: m.id,
-            text: String(m.content.description.characters),
+            text: parsed.text,
+            attributedText: parsed.attributedText,
+            date: Foundation.Date(timeIntervalSince1970: TimeInterval(m.date)),
             isOutgoing: m.isOutgoing,
+            photoFile: parsed.photoFile,
+            voiceFile: parsed.voiceFile,
+            voiceDuration: parsed.voiceDuration,
             buttonRows: InlineButtonService.buttons(for: m))
+    }
+
+    @MainActor func loadPhotoIfNeeded(_ file: File) {
+        guard photoCache[file.id] == nil, !loadingPhotoIds.contains(file.id) else { return }
+        loadingPhotoIds.insert(file.id)
+        Task {
+            let image = await FileService.getImage(for: file)
+            await MainActor.run {
+                self.loadingPhotoIds.remove(file.id)
+                if let image { self.photoCache[file.id] = image }
+            }
+        }
+    }
+
+    @MainActor func toggleVoicePlayback(for row: MessageRow) {
+        guard let voiceFile = row.voiceFile else { return }
+        if playingMessageId == row.id, let player = activePlayer {
+            if player.isPlaying {
+                player.pausePlayingAudio()
+                playingMessageId = nil
+            } else {
+                player.startPlayingAudio()
+                playingMessageId = row.id
+            }
+            return
+        }
+
+        stopVoicePlayback()
+        loadingVoiceMessageId = row.id
+        Task {
+            guard let path = await FileService.getFilePath(for: voiceFile) else {
+                await MainActor.run { self.loadingVoiceMessageId = nil }
+                return
+            }
+            await MainActor.run {
+                self.loadingVoiceMessageId = nil
+                do {
+                    let player = try PlayerService(audioFilePath: path)
+                    self.activePlayer = player
+                    self.playingMessageId = row.id
+                    player.startPlayingAudio()
+                } catch {
+                    LoggerService(ChatDetailStore.self).log(error, level: .error)
+                    self.playingMessageId = nil
+                }
+            }
+        }
+    }
+
+    @MainActor func stopVoicePlayback() {
+        activePlayer?.stopPlayingAudio()
+        activePlayer = nil
+        playingMessageId = nil
+        loadingVoiceMessageId = nil
+    }
+
+    func isPlayingVoice(_ messageId: Int64) -> Bool {
+        playingMessageId == messageId && (activePlayer?.isPlaying == true)
     }
 
     @MainActor func tap(_ button: InlineKeyboardButton, messageId: Int64) async {
@@ -84,7 +217,9 @@ final class ChatDetailStore: TDLibManagerProtocol {
            !toast.isEmpty {
             // Surface the bot's callback answer as a transient system row
             messages.append(MessageRow(id: Int64.random(in: Int64.min ... -1),
-                                       text: toast, isOutgoing: false, buttonRows: []))
+                                       text: toast, attributedText: nil, date: Foundation.Date(),
+                                       isOutgoing: false, photoFile: nil, voiceFile: nil,
+                                       voiceDuration: 0, buttonRows: []))
         }
     }
 
@@ -96,11 +231,12 @@ final class ChatDetailStore: TDLibManagerProtocol {
     /// Press-and-hold to talk: start recording a voice note.
     @MainActor func startTalking() async {
         guard !isRecording, await AVAudioApplication.requestRecordPermission() else { return }
+        stopVoicePlayback()
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString + ".m4a")
         let rec = RecorderService(recFilePath: url)
         rec.initAudioRecorder()
-        rec.startRecordingAudio()
+        guard rec.startRecordingAudio() else { HapticService.actionFailed(); return }
         recorder = rec; recURL = url; isRecording = true
         HapticService.pttTalkStarted()
     }
@@ -116,8 +252,14 @@ final class ChatDetailStore: TDLibManagerProtocol {
             HapticService.actionFailed()
             return
         }
-        sendService?.sendVoiceNote(url, Int(duration)) {
-            DispatchQueue.main.async { HapticService.messageSent() }
+        Task {
+            guard let sendService else { HapticService.actionFailed(); return }
+            do {
+                try await sendService.sendVoiceNote(url, Int(duration))
+                HapticService.messageSent()
+            } catch {
+                HapticService.actionFailed()
+            }
         }
     }
 
@@ -160,11 +302,68 @@ final class ChatDetailStore: TDLibManagerProtocol {
     /// Mark the newest message seen — TDLib advances the read pointer over all
     /// older messages too, so this clears the whole unread count.
     func markNewestRead() {
-        guard let last = messages.last?.id else { return }
+        guard let last = messages.last?.id, last > 0 else { return }
         Task.detached {
             try? await TDLibManager.shared.client?.viewMessages(
                 chatId: self.chatId, forceRead: true, messageIds: [last], source: nil)
         }
+    }
+}
+
+// MARK: - Markdown / Code-Block Splitter
+
+private enum MessageSegment: Identifiable {
+    case prose(id: Int, text: String)
+    case code(id: Int, language: String, code: String)
+
+    var id: Int {
+        switch self {
+        case .prose(let id, _), .code(let id, _, _): return id
+        }
+    }
+
+    static func parse(_ raw: String) -> [MessageSegment] {
+        guard raw.contains("```") else { return [.prose(id: 0, text: raw)] }
+        let lines = raw.components(separatedBy: "\n")
+        var segments: [MessageSegment] = []
+        var buffer: [String] = []
+        var inCode = false
+        var language = ""
+        var nextId = 0
+
+        func flush() {
+            guard !buffer.isEmpty else { return }
+            let joined = buffer.joined(separator: "\n")
+            if inCode {
+                segments.append(.code(id: nextId, language: language, code: joined))
+            } else {
+                let trimmed = joined.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    segments.append(.prose(id: nextId, text: trimmed))
+                }
+            }
+            nextId += 1
+            buffer.removeAll()
+        }
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                if inCode {
+                    flush()
+                    inCode = false
+                    language = ""
+                } else {
+                    flush()
+                    inCode = true
+                    language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                }
+            } else {
+                buffer.append(line)
+            }
+        }
+        flush()
+        return segments.isEmpty ? [.prose(id: 0, text: raw)] : segments
     }
 }
 
@@ -197,16 +396,12 @@ struct ChatDetailScreen: View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 6) {
+                    LazyVStack(spacing: 8) {
                         ForEach(store.messages) { row in
                             VStack(alignment: row.isOutgoing ? .trailing : .leading, spacing: 4) {
                                 HStack {
                                     if row.isOutgoing { Spacer(minLength: 40) }
-                                    Text(row.text)
-                                        .padding(8)
-                                        .background(row.isOutgoing ? Color.blue : Color(.secondarySystemBackground),
-                                                    in: RoundedRectangle(cornerRadius: 14))
-                                        .foregroundStyle(row.isOutgoing ? .white : .primary)
+                                    messageBubble(for: row)
                                     if !row.isOutgoing { Spacer(minLength: 40) }
                                 }
                                 inlineButtons(for: row)
@@ -297,11 +492,157 @@ struct ChatDetailScreen: View {
         }
         .task { await store.load() }
         .onAppear { store.openChat() }
-        .onDisappear { store.closeChat() }
+        .onDisappear {
+            store.stopVoicePlayback()
+            store.closeChat()
+        }
         .onChange(of: pickedItem) { _, item in
             guard let item else { return }
             Task { await sendPickedPhoto(item) }
         }
+    }
+
+    // MARK: - Message Bubble
+
+    @ViewBuilder
+    private func messageBubble(for row: MessageRow) -> some View {
+        VStack(alignment: row.isOutgoing ? .trailing : .leading, spacing: 6) {
+            if let photo = row.photoFile {
+                photoView(for: photo)
+            }
+            if row.voiceFile != nil {
+                voiceNoteView(for: row)
+            }
+            if !row.text.isEmpty {
+                richTextView(for: row)
+            }
+            Text(row.date.formatted(date: .omitted, time: .shortened))
+                .font(.caption2)
+                .foregroundStyle(row.isOutgoing ? Color.white.opacity(0.75) : Color.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(row.isOutgoing ? Color.blue : Color(.secondarySystemBackground),
+                    in: RoundedRectangle(cornerRadius: 16))
+        .foregroundStyle(row.isOutgoing ? .white : .primary)
+        .textSelection(.enabled)
+        .contextMenu {
+            if !row.text.isEmpty {
+                Button {
+                    UIPasteboard.general.string = row.text
+                } label: {
+                    Label("Copy Text", systemImage: "doc.on.doc")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func photoView(for file: File) -> some View {
+        if let image = store.photoCache[file.id] {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 240, maxHeight: 280)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+        } else {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color.black.opacity(0.08))
+                .frame(width: 180, height: 140)
+                .overlay(ProgressView())
+                .onAppear { store.loadPhotoIfNeeded(file) }
+        }
+    }
+
+    @ViewBuilder
+    private func voiceNoteView(for row: MessageRow) -> some View {
+        let isPlaying = store.isPlayingVoice(row.id)
+        let isLoading = store.loadingVoiceMessageId == row.id
+        Button {
+            store.toggleVoicePlayback(for: row)
+        } label: {
+            HStack(spacing: 10) {
+                if isLoading {
+                    ProgressView()
+                        .tint(row.isOutgoing ? .white : .blue)
+                } else {
+                    Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.title2)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(isPlaying ? "Playing voice note" : "Voice note")
+                        .font(.subheadline.weight(.medium))
+                    Text(formatDuration(row.voiceDuration))
+                        .font(.caption2)
+                        .opacity(0.8)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func richTextView(for row: MessageRow) -> some View {
+        if let attr = row.attributedText, !row.text.contains("```") {
+            Text(attr)
+                .tint(row.isOutgoing ? .white : .blue)
+        } else {
+            let segments = MessageSegment.parse(row.text)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(segments) { segment in
+                    switch segment {
+                    case .prose(_, let text):
+                        markdownText(text, isOutgoing: row.isOutgoing)
+                    case .code(_, let language, let code):
+                        codeBlockView(language: language, code: code, isOutgoing: row.isOutgoing)
+                    }
+                }
+            }
+        }
+    }
+
+    private func markdownText(_ text: String, isOutgoing: Bool) -> some View {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace
+        )
+        let rendered = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        return Text(rendered)
+            .tint(isOutgoing ? .white : .blue)
+    }
+
+    private func codeBlockView(language: String, code: String, isOutgoing: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(language.isEmpty ? "code" : language)
+                    .font(.caption2.monospaced())
+                    .opacity(0.75)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = code
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.caption2)
+                }
+                .buttonStyle(.plain)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(8)
+        .background(
+            (isOutgoing ? Color.black.opacity(0.22) : Color(.tertiarySystemBackground)),
+            in: RoundedRectangle(cornerRadius: 8)
+        )
+    }
+
+    private func formatDuration(_ seconds: Int) -> String {
+        let mins = seconds / 60
+        let secs = seconds % 60
+        return String(format: "%d:%02d", mins, secs)
     }
 
     /// Scroll to the newest message. Jumps on open, animates on new messages.

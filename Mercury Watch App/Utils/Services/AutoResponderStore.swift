@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AgentCore
 
 enum AutoResponderStore {
 
@@ -221,26 +222,29 @@ enum AutoResponderStore {
 
     /// Categories of data/actions the agent may access. Commands are gated
     /// by category so the user can grant e.g. health but not location.
-    enum Consent: String, CaseIterable, Identifiable {
-        case health, location, calendar, media, actions
-        var id: String { rawValue }
-        var label: String {
-            switch self {
-            case .health: return "Health"
-            case .location: return "Location"
-            case .calendar: return "Calendar"
-            case .media: return "Media"
-            case .actions: return "Actions (call, remind, open)"
-            }
-        }
-    }
+    typealias Consent = AgentConsent
 
     private static let consentKey = "agentConsent"
     private static let tokenKey = "agentToken"
+    private static let naturalLanguageKey = "agentNaturalLanguageEnabled"
     private static let auditKey = "agentAuditLog"
     private static let rateWindowKey = "agentRateTimestamps"
     private static let requestLock = NSLock()
     private static let auditLock = NSLock()
+
+    /// Whether non-`#` conversational messages in assistant chats trigger
+    /// keyword-based sensor auto-replies. Defaults to false so normal AI
+    /// replies never accidentally loop back into sensor dumps.
+    static var isNaturalLanguageEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: naturalLanguageKey) }
+        set { UserDefaults.standard.set(newValue, forKey: naturalLanguageKey) }
+    }
+
+    /// Only allow http/https URLs for agent `#open` actions (blocks tel:,
+    /// facetime:, sms:, file:, and arbitrary custom app schemes).
+    static func allowedOpenURL(_ raw: String) -> URL? {
+        AgentTrustPolicy.allowedOpenURL(raw)
+    }
 
     /// Consent defaults to all-granted (opt-out) to preserve current behaviour.
     static func isConsented(_ c: Consent) -> Bool {
@@ -256,10 +260,22 @@ enum AutoResponderStore {
     }
 
     /// Optional shared secret. When set, commands must be prefixed with it
-    /// (e.g. "#<token> status") or they are ignored.
+    /// (e.g. "#<token> status") or they are ignored. Stored in Keychain with
+    /// transparent migration from legacy UserDefaults.
     static var token: String? {
-        get { UserDefaults.standard.string(forKey: tokenKey) }
-        set { UserDefaults.standard.set(newValue, forKey: tokenKey) }
+        get {
+            let value = KeychainService.migrateSecret(
+                key: tokenKey,
+                synchronizable: false,
+                legacyRead: { UserDefaults.standard.string(forKey: tokenKey) },
+                legacyScrub: { UserDefaults.standard.removeObject(forKey: tokenKey) }
+            )
+            return value.isEmpty ? nil : value
+        }
+        set {
+            KeychainService.saveString(newValue ?? "", forKey: tokenKey, synchronizable: false)
+            UserDefaults.standard.removeObject(forKey: tokenKey)
+        }
     }
 
     /// Rate limit: max queries per rolling minute. Returns false if exceeded.
@@ -300,35 +316,7 @@ enum AutoResponderStore {
     /// Exact names avoid alias collisions (e.g. #cal and #call). Composite
     /// snapshots require every category they include, on either transport.
     static func requiredConsents(for command: String) -> Set<Consent> {
-        let name = command.lowercased().split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
-        switch name {
-        case "#status", "#full", "#dump":
-            return [.health, .location, .calendar, .media]
-        case "#json", "health.snapshot", "watch.health":
-            return [.health, .location]
-        case "#health", "#heart", "#hr", "#heartrate", "#steps", "#sleep", "#workout",
-             "#rings", "#activity", "#o2", "#oxygen", "#noise", "#temp", "#vo2",
-             "#distance", "#dist", "#speed", "#respiratory", "#breathing",
-             "heart.get", "steps.get", "sleep.get", "workout.get",
-             "watch.heart", "watch.temp", "watch.o2", "watch.rings":
-            return [.health]
-        case "#location", "#loc", "#weather", "#altitude", "#alt", "location.get", "weather.get":
-            return [.location]
-        case "#calendar", "#cal", "#reminder", "#reminders", "calendar.get":
-            return [.calendar]
-        case "#music", "#playing":
-            return [.media]
-        case "#play":
-            return [.media, .actions]
-        case "#navigate", "#directions":
-            return [.location, .actions]
-        case "#remind":
-            return [.calendar, .actions]
-        case "#call", "#open", "#alert", "#notify", "system.notify":
-            return [.actions]
-        default:
-            return []
-        }
+        AgentTrustPolicy.requiredConsents(for: command)
     }
 
     static func consentDenial(for command: String) -> String? {
@@ -336,8 +324,6 @@ enum AutoResponderStore {
     }
 
     static func consentDenial(requiring categories: Set<Consent>) -> String? {
-        let denied = Consent.allCases.filter { categories.contains($0) && !isConsented($0) }
-        guard !denied.isEmpty else { return nil }
-        return denied.map(\.label).joined(separator: ", ") + " access is disabled"
+        AgentTrustPolicy.consentDenial(requiring: categories, isConsented: isConsented)
     }
 }

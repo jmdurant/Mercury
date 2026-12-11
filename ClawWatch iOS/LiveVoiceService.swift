@@ -8,6 +8,7 @@
 
 import Foundation
 import AVFoundation
+import AgentCore
 
 /// Optional Cloudflare Access service-token headers for sockets that sit
 /// behind a Cloudflare Tunnel + Access. Credentials sync from the phone via
@@ -29,7 +30,28 @@ enum CloudflareAccess {
         get { synced("cfAccessClientId") } set { setSynced("cfAccessClientId", newValue) }
     }
     static var clientSecret: String {
-        get { synced("cfAccessClientSecret") } set { setSynced("cfAccessClientSecret", newValue) }
+        get {
+            KeychainService.migrateSecret(
+                key: "cfAccessClientSecret",
+                synchronizable: true,
+                legacyRead: { synced("cfAccessClientSecret") },
+                legacyScrub: {
+                    if NSUbiquitousKeyValueStore.default.object(forKey: "cfAccessClientSecret") != nil {
+                        NSUbiquitousKeyValueStore.default.removeObject(forKey: "cfAccessClientSecret")
+                        NSUbiquitousKeyValueStore.default.synchronize()
+                    }
+                    UserDefaults.standard.removeObject(forKey: "cfAccessClientSecret")
+                }
+            )
+        }
+        set {
+            KeychainService.saveString(newValue, forKey: "cfAccessClientSecret", synchronizable: true)
+            if NSUbiquitousKeyValueStore.default.object(forKey: "cfAccessClientSecret") != nil {
+                NSUbiquitousKeyValueStore.default.removeObject(forKey: "cfAccessClientSecret")
+                NSUbiquitousKeyValueStore.default.synchronize()
+            }
+            UserDefaults.standard.removeObject(forKey: "cfAccessClientSecret")
+        }
     }
     static var isConfigured: Bool { !clientId.isEmpty && !clientSecret.isEmpty }
 
@@ -170,12 +192,7 @@ final class LiveVoiceService: NSObject {
 
     /// Derive the custom server URL from the node's gateway host.
     static func voiceURL(fromGateway gatewayURL: String) -> String? {
-        guard var comps = URLComponents(string: gatewayURL),
-              comps.host != nil, comps.scheme?.hasPrefix("ws") == true else { return nil }
-        comps.port = voicePort
-        comps.path = ""
-        comps.query = nil
-        return comps.string
+        OpenClawVoiceRouting.voiceURL(fromGateway: gatewayURL, port: voicePort)
     }
 
     private let engine = AVAudioEngine()
@@ -208,16 +225,33 @@ final class LiveVoiceService: NSObject {
     private let playbackFormat = AVAudioFormat(
         commonFormat: .pcmFormatInt16, sampleRate: 24000, channels: 1, interleaved: true)!
 
-    /// Auth token for the voice server, synced from the phone via iCloud KV.
+    /// Auth token for the custom voice server, stored in iCloud Keychain
+    /// (synced) with transparent migration from legacy stores.
     var voiceToken: String {
         get {
-            NSUbiquitousKeyValueStore.default.string(forKey: "liveVoiceToken")
-                ?? UserDefaults.standard.string(forKey: "liveVoiceToken") ?? ""
+            KeychainService.migrateSecret(
+                key: "liveVoiceToken",
+                synchronizable: true,
+                legacyRead: {
+                    NSUbiquitousKeyValueStore.default.string(forKey: "liveVoiceToken")
+                        ?? UserDefaults.standard.string(forKey: "liveVoiceToken")
+                },
+                legacyScrub: {
+                    if NSUbiquitousKeyValueStore.default.object(forKey: "liveVoiceToken") != nil {
+                        NSUbiquitousKeyValueStore.default.removeObject(forKey: "liveVoiceToken")
+                        NSUbiquitousKeyValueStore.default.synchronize()
+                    }
+                    UserDefaults.standard.removeObject(forKey: "liveVoiceToken")
+                }
+            )
         }
         set {
-            NSUbiquitousKeyValueStore.default.set(newValue, forKey: "liveVoiceToken")
-            NSUbiquitousKeyValueStore.default.synchronize()
-            UserDefaults.standard.set(newValue, forKey: "liveVoiceToken")
+            KeychainService.saveString(newValue, forKey: "liveVoiceToken", synchronizable: true)
+            if NSUbiquitousKeyValueStore.default.object(forKey: "liveVoiceToken") != nil {
+                NSUbiquitousKeyValueStore.default.removeObject(forKey: "liveVoiceToken")
+                NSUbiquitousKeyValueStore.default.synchronize()
+            }
+            UserDefaults.standard.removeObject(forKey: "liveVoiceToken")
         }
     }
 
@@ -294,23 +328,11 @@ final class LiveVoiceService: NSObject {
     /// A stable agent id derived from a chat title (e.g. "Nurse Claw 🩺" ->
     /// "nurse-claw"), used as the default when labeling a chat as an agent.
     static func defaultAgentId(fromTitle title: String) -> String {
-        let lowered = title.lowercased()
-        var out = ""
-        var lastDash = false
-        for ch in lowered {
-            if ch.isLetter || ch.isNumber {
-                out.append(ch); lastDash = false
-            } else if ch == " " || ch == "-" || ch == "_" {
-                if !out.isEmpty && !lastDash { out.append("-"); lastDash = true }
-            }
-            // emoji/punctuation dropped
-        }
-        while out.hasSuffix("-") { out.removeLast() }
-        return out
+        OpenClawVoiceRouting.defaultAgentId(fromTitle: title)
     }
 
     /// The agent for the session currently being opened.
-    private var activeAgentId: String = ""
+    private(set) var activeAgentId: String = ""
 
     // Auto-stop on silence: ends the session after a stretch with neither the
     // user speaking nor the agent replying (matches how dictation gives up on

@@ -25,6 +25,7 @@ enum StatusDataService {
 
     private static let healthStore = HKHealthStore()
     private static let eventStore = EKEventStore()
+    private static let locationManager = CLLocationManager()
     private static let logger = LoggerService(StatusDataService.self)
 
     // MARK: - Permissions
@@ -145,7 +146,7 @@ enum StatusDataService {
 
     // MARK: - Calendar
 
-    static func getCurrentOrNextEvent() async -> (title: String, endTime: Date)? {
+    static func getCurrentOrNextEvent() async -> (title: String, date: Date, isOngoing: Bool)? {
         let granted = await requestCalendarPermissions()
         guard granted else { return nil }
 
@@ -162,11 +163,11 @@ enum StatusDataService {
 
         // Current event
         if let current = events.first(where: { $0.startDate <= now && $0.endDate > now }) {
-            return (current.title, current.endDate)
+            return (current.title, current.endDate, true)
         }
         // Next event
         if let next = events.first(where: { $0.startDate > now }) {
-            return (next.title, next.startDate)
+            return (next.title, next.startDate, false)
         }
         return nil
     }
@@ -204,13 +205,11 @@ enum StatusDataService {
 
     static func buildCalendarStatus() async -> String? {
         guard let event = await getCurrentOrNextEvent() else { return nil }
-        let now = Date()
-        if event.endTime > now {
-            let until = event.endTime.formatted(.dateTime.hour().minute())
-            return "Busy until \(until) - \(event.title)"
+        let formattedTime = event.date.formatted(.dateTime.hour().minute())
+        if event.isOngoing {
+            return "Busy until \(formattedTime) - \(event.title)"
         } else {
-            let at = event.endTime.formatted(.dateTime.hour().minute())
-            return "Next: \(event.title) at \(at)"
+            return "Next: \(event.title) at \(formattedTime)"
         }
     }
 
@@ -277,7 +276,6 @@ enum StatusDataService {
     }
 
     static func buildWeatherStatus() async -> String? {
-        let locationManager = CLLocationManager()
         guard let location = locationManager.location else { return nil }
 
         do {
@@ -295,7 +293,6 @@ enum StatusDataService {
     }
 
     static func buildLocationStatus() async -> String? {
-        let locationManager = CLLocationManager()
         guard let location = locationManager.location else { return nil }
 
         if let place = await reverseGeocodedMapItem(for: location),
@@ -478,19 +475,25 @@ enum StatusDataService {
 
         return await withCheckedContinuation { continuation in
             // Callbacks already enqueued on .main can still fire after
-            // stopRelativeAltitudeUpdates(); resuming twice would crash
+            // stopRelativeAltitudeUpdates(); guard single resume and bound wait time.
             var resumed = false
-            altimeter.startRelativeAltitudeUpdates(to: .main) { data, error in
+            let finish: (String?) -> Void = { value in
                 guard !resumed else { return }
                 resumed = true
                 altimeter.stopRelativeAltitudeUpdates()
+                continuation.resume(returning: value)
+            }
+            let timeout = DispatchWorkItem { finish(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
+            altimeter.startRelativeAltitudeUpdates(to: .main) { data, _ in
+                timeout.cancel()
                 guard let data else {
-                    continuation.resume(returning: nil)
+                    finish(nil)
                     return
                 }
                 let meters = data.relativeAltitude.doubleValue
                 let feet = Int(meters * 3.281)
-                continuation.resume(returning: "Relative altitude: \(feet) ft")
+                finish("Relative altitude: \(feet) ft")
             }
         }
     }
@@ -635,9 +638,6 @@ enum StatusDataService {
     }
 
     static func buildRemindersStatus() async -> String? {
-        let granted = await requestCalendarPermissions()
-        guard granted else { return nil }
-
         do {
             let granted = try await eventStore.requestFullAccessToReminders()
             guard granted else { return nil }
@@ -722,16 +722,12 @@ enum StatusDataService {
 
         // ETA: check calendar for next event with a location
         if let event = await getCurrentOrNextEvent() {
-            let now = Date()
-            if event.endTime > now {
-                let eta = event.endTime.formatted(.dateTime.hour().minute())
-                parts.append("Heading to: \(event.title)")
-                parts.append("Expected by \(eta)")
-            }
+            let eta = event.date.formatted(.dateTime.hour().minute())
+            parts.append("Heading to: \(event.title)")
+            parts.append(event.isOngoing ? "Until \(eta)" : "Expected by \(eta)")
         }
 
         // Current location for context
-        let locationManager = CLLocationManager()
         if let location = locationManager.location,
            let place = await reverseGeocodedMapItem(for: location),
            let locality = place.addressRepresentations?.cityName {
@@ -850,7 +846,7 @@ enum StatusDataService {
     /// What this device can sense/do right now, so the agent can plan.
     static func buildCapabilities() -> String {
         let health = HKHealthStore.isHealthDataAvailable()
-        let locStatus = CLLocationManager().authorizationStatus
+        let locStatus = locationManager.authorizationStatus
         let locGranted = locStatus == .authorizedAlways || locStatus == .authorizedWhenInUse
         #if os(watchOS)
         let platform = "watchOS"
@@ -886,7 +882,7 @@ enum StatusDataService {
     }
 
     private static func currentCoordinate() -> (lat: Double, lon: Double)? {
-        guard let loc = CLLocationManager().location else { return nil }
+        guard let loc = locationManager.location else { return nil }
         return (loc.coordinate.latitude, loc.coordinate.longitude)
     }
 }

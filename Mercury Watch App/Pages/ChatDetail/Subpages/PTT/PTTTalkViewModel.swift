@@ -21,7 +21,10 @@ class PTTTalkViewModel {
     var isAutoPlayOn: Bool
     var isLiftToSpeakOn: Bool
     var isWristRecording: Bool = false
-    var hasPermission: Bool = true
+    var hasPermission: Bool = false
+    private var visible = false
+    var errorMessage: String?
+    private(set) var canRetrySend = false
 
     /// Releases shorter than this are treated as accidental taps
     static let minimumDuration: TimeInterval = 0.5
@@ -51,23 +54,27 @@ class PTTTalkViewModel {
         self.isLiftToSpeakOn = PTTStore.isLiftToSpeakEnabled
     }
 
-    func onAppear() async {
-        hasPermission = await AVAudioApplication.requestRecordPermission()
-        await MainActor.run {
-            // Keep the app running through wrist-lowered sends and
-            // incoming auto-play for the whole conversation
-            runtimeSession.start()
-            if isLiftToSpeakOn {
-                startWristMonitoring()
-            }
+    @MainActor func onAppear() async {
+        visible = true
+        let granted = await AVAudioApplication.requestRecordPermission()
+        guard visible, !Task.isCancelled else { return }
+        hasPermission = granted
+        guard granted else { return }
+        // Keep the app running through wrist-lowered sends and
+        // incoming auto-play for the whole conversation
+        runtimeSession.start()
+        if isLiftToSpeakOn {
+            startWristMonitoring()
         }
     }
 
     func onDisappear() {
+        visible = false
         stopWristMonitoring()
         if state == .recording {
             stopTalking()
         }
+        if canRetrySend { discardRecording() }
         runtimeSession.stop()
     }
 
@@ -134,7 +141,7 @@ class PTTTalkViewModel {
     }
 
     func startTalking() {
-        guard state == .idle, hasPermission else { return }
+        guard state == .idle, hasPermission, !canRetrySend else { return }
 
         let recName = "\(UUID().uuidString).m4a"
         let path = FileManager.default.tmpFolder.appendingPathComponent(recName)
@@ -144,7 +151,13 @@ class PTTTalkViewModel {
         self.recorder = recorder
 
         recorder.initAudioRecorder()
-        recorder.startRecordingAudio()
+        guard recorder.startRecordingAudio() else {
+            discardRecording()
+            errorMessage = "Couldn’t start the microphone. Try recording again."
+            HapticService.actionFailed()
+            return
+        }
+        errorMessage = nil
         HapticService.pttTalkStarted()
         state = .recording
     }
@@ -161,16 +174,45 @@ class PTTTalkViewModel {
             return
         }
 
+        sendRecording(filePath, duration: duration)
+    }
+
+    func retrySend() {
+        guard canRetrySend, let filePath, let recorder else { return }
+        sendRecording(filePath, duration: recorder.elapsedTime)
+    }
+
+    func discardRecording() {
+        if let filePath {
+            try? FileManager.default.removeItem(at: filePath)
+            try? FileManager.default.removeItem(at: filePath.deletingPathExtension().appendingPathExtension("ogg"))
+        }
+        reset()
+    }
+
+    private func sendRecording(_ path: URL, duration: TimeInterval) {
         state = .sending
-        sendService.sendVoiceNote(filePath, Int(duration)) {
-            DispatchQueue.main.async {
+        canRetrySend = false
+        isWristRecording = false
+        errorMessage = nil
+        Task { @MainActor in
+            do {
+                try await sendService.sendVoiceNote(path, Int(duration))
                 HapticService.messageSent()
-                self.reset()
+                reset()
+            } catch {
+                HapticService.actionFailed()
+                guard visible else { discardRecording(); return }
+                state = .idle
+                canRetrySend = true
+                errorMessage = error.localizedDescription
             }
         }
     }
 
     private func reset() {
+        canRetrySend = false
+        errorMessage = nil
         state = .idle
         isWristRecording = false
         recorder = nil

@@ -36,10 +36,25 @@ final class WatchBridge: NSObject, WCSessionDelegate {
             return ["error": "watch not reachable"]
         }
         return await withCheckedContinuation { cont in
+            let lock = NSLock()
+            var resumed = false
+            let finish: ([String: Any]) -> Void = { result in
+                lock.lock()
+                defer { lock.unlock() }
+                guard !resumed else { return }
+                resumed = true
+                cont.resume(returning: result)
+            }
+            let timeout = DispatchWorkItem {
+                finish(["error": "watch request timed out", "code": "TIMEOUT"])
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: timeout)
             session.sendMessage(["command": command], replyHandler: { reply in
-                cont.resume(returning: reply)
+                timeout.cancel()
+                finish(reply)
             }, errorHandler: { error in
-                cont.resume(returning: ["error": error.localizedDescription])
+                timeout.cancel()
+                finish(["error": error.localizedDescription])
             })
         }
     }

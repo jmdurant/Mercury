@@ -1,0 +1,176 @@
+import XCTest
+@testable import AgentCore
+
+private final class MockWebSocketTransport: WebSocketTransport {
+    var onOpen: (() -> Void)?
+    var onText: ((String) -> Void)?
+    var onData: ((Data) -> Void)?
+    var onClose: ((String?) -> Void)?
+    var onWaiting: ((String) -> Void)?
+
+    var sent: [[String: Any]] = []
+    var closed = false
+
+    func connect(url: URL, headers: [(String, String)]) {}
+    func sendData(_ data: Data) {}
+    func close() { closed = true }
+
+    func sendText(_ string: String) {
+        if let obj = try? JSONSerialization.jsonObject(with: Data(string.utf8)) as? [String: Any] {
+            sent.append(obj)
+        }
+    }
+
+    func deliver(_ frame: [String: Any]) {
+        let data = try! JSONSerialization.data(withJSONObject: frame)
+        onText?(String(decoding: data, as: UTF8.self))
+    }
+
+    func reply(method: String, payload: [String: Any] = [:], error: String? = nil) {
+        let request = sent.last { $0["method"] as? String == method }!
+        var frame: [String: Any] = ["type": "res", "id": request["id"]!, "ok": error == nil]
+        if let error { frame["error"] = ["message": error] }
+        else { frame["payload"] = payload }
+        deliver(frame)
+    }
+
+    func talkEvent(_ type: String, session: String = "relay-1", extra: [String: Any] = [:]) {
+        var payload: [String: Any] = ["type": type, "relaySessionId": session]
+        payload.merge(extra) { _, new in new }
+        deliver(["type": "event", "event": "talk.event", "payload": payload])
+    }
+
+    func authenticate() {
+        deliver(["type": "event", "event": "connect.challenge", "payload": ["nonce": "test-nonce"]])
+        reply(method: "connect", payload: ["auth": ["deviceToken": "scoped-voice-token"]])
+    }
+
+    func createSession(model: String = "gpt-live-1", inputRate: Int = 24000) {
+        reply(method: "talk.session.create", payload: [
+            "sessionId": "relay-1",
+            "model": model,
+            "provider": "openai",
+            "audio": [
+                "inputEncoding": "pcm16",
+                "inputSampleRateHz": inputRate,
+                "outputEncoding": "pcm16",
+                "outputSampleRateHz": 24000,
+            ],
+        ])
+    }
+}
+
+final class OpenClawTalkRelayTests: XCTestCase {
+
+    func testTalkSessionOrderingBargeInAndGracefulClose() {
+        let ws = MockWebSocketTransport()
+        let relay = OpenClawTalkRelay(agentId: "nurse", model: "gpt-live-1-codex", client: ws) { nonce in
+            ["role": "operator", "scopes": ["operator.talk"], "nonce": nonce]
+        }
+
+        var readyCount = 0
+        var audioFrames = 0
+        var clearCount = 0
+        var lastTranscript = ""
+        var savedToken = ""
+        var errors: [String] = []
+
+        relay.onAuthenticated = { savedToken = $0 }
+        relay.onReady = { contract in
+            XCTAssertEqual(contract, .init(inputRate: 24000, outputRate: 24000, model: "gpt-live-1-codex"))
+            readyCount += 1
+        }
+        relay.onAudio = { data in
+            XCTAssertEqual(data.count, 4)
+            audioFrames += 1
+        }
+        relay.onClear = { clearCount += 1 }
+        relay.onTranscript = { _, text in lastTranscript = text }
+        relay.onError = { errors.append($0) }
+
+        relay.start { _ in }
+        ws.talkEvent("ready")
+        XCTAssertEqual(readyCount, 0, "Events before auth must be ignored")
+
+        ws.authenticate()
+        XCTAssertEqual(savedToken, "scoped-voice-token")
+        let createParams = ws.sent.last?["params"] as? [String: Any]
+        XCTAssertEqual(createParams?["sessionKey"] as? String, "agent:nurse:clawwatch-voice")
+        XCTAssertEqual(createParams?["model"] as? String, "gpt-live-1-codex")
+
+        // Ready racing ahead of create response
+        ws.talkEvent("ready")
+        ws.talkEvent("transcript", extra: ["role": "user", "text": "hello"])
+        ws.createSession(model: "gpt-live-1-codex")
+        XCTAssertEqual(readyCount, 1)
+        XCTAssertEqual(lastTranscript, "hello")
+
+        // Session isolation + turn barge-in retirement
+        let pcm = Data([1, 0, 2, 0]).base64EncodedString()
+        ws.talkEvent("audio", session: "wrong-session", extra: ["audioBase64": pcm, "talkEvent": ["turnId": "t0"]])
+        XCTAssertEqual(audioFrames, 0)
+
+        ws.talkEvent("audio", extra: ["audioBase64": pcm, "talkEvent": ["turnId": "t1"]])
+        ws.talkEvent("audio", extra: ["audioBase64": pcm, "talkEvent": ["turnId": "t2"]])
+        ws.talkEvent("clear", extra: ["talkEvent": ["turnId": "t1"]])
+        XCTAssertEqual(clearCount, 1, "Stale clear for retired turn must not interrupt t2")
+
+        ws.talkEvent("clear", extra: ["talkEvent": ["turnId": "t2"]])
+        ws.talkEvent("audio", extra: ["audioBase64": pcm, "talkEvent": ["turnId": "t2"]])
+        XCTAssertEqual(audioFrames, 2)
+        XCTAssertEqual(clearCount, 2)
+
+        // Upload & graceful close
+        relay.appendAudio(Data([1, 0, 2, 0]))
+        XCTAssertEqual(ws.sent.last?["method"] as? String, "talk.session.appendAudio")
+        ws.reply(method: "talk.session.appendAudio", payload: ["ok": true])
+
+        relay.close()
+        XCTAssertFalse(ws.closed)
+        XCTAssertEqual(ws.sent.last?["method"] as? String, "talk.session.close")
+        ws.reply(method: "talk.session.close", payload: ["ok": true])
+        XCTAssertTrue(ws.closed)
+        XCTAssertTrue(errors.isEmpty)
+    }
+
+    func testRejectsUnsupportedModelAndAudioRate() {
+        for (model, rate) in [("gpt-realtime-2.1", 24000), ("gpt-live-1", 16000)] {
+            let ws = MockWebSocketTransport()
+            let relay = OpenClawTalkRelay(agentId: "nurse", model: nil, client: ws) { _ in [:] }
+            var rejected = false
+            relay.onError = { _ in rejected = true }
+            relay.onReady = { _ in XCTFail("Unsupported contract must not become ready") }
+            relay.start { _ in }
+            ws.authenticate()
+            ws.createSession(model: model, inputRate: rate)
+            XCTAssertTrue(rejected)
+            ws.reply(method: "talk.session.close", payload: ["ok": true])
+        }
+    }
+
+    func testUploadBackpressureFailsCleanly() {
+        let ws = MockWebSocketTransport()
+        let relay = OpenClawTalkRelay(agentId: "nurse", model: nil, client: ws) { _ in [:] }
+        var failed = false
+        relay.onError = { _ in failed = true }
+        relay.start { _ in }
+        ws.authenticate()
+        ws.createSession()
+        ws.talkEvent("ready")
+        for _ in 0..<49 { relay.appendAudio(Data([0, 0])) }
+        XCTAssertTrue(failed)
+        ws.reply(method: "talk.session.close", payload: ["ok": true])
+    }
+
+    #if canImport(Network)
+    func testWSClientRejectsInvalidURLs() {
+        for bad in ["http://localhost", "ws://localhost:0", "ws://localhost:65536"] {
+            let client = WSClient()
+            var closed = false
+            client.onClose = { _ in closed = true }
+            client.connect(url: URL(string: bad)!)
+            XCTAssertTrue(closed, "Expected rejection for \(bad)")
+        }
+    }
+    #endif
+}

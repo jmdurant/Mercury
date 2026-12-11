@@ -73,6 +73,12 @@ struct VoiceNoteRecordSubpage: View {
                 ProgressView().background(.black.opacity(0.5))
             }
         }
+        .alert("Couldn’t send voice note", isPresented: Binding(
+            get: { vm.sendError != nil }, set: { if !$0 { vm.sendError = nil } }
+        )) {
+            Button("Retry") { vm.didPressSendButton() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text(vm.sendError ?? "") }
         .navigationTitle(elapsedTime)
         .defaultScrollAnchor(.bottom)
         .toolbar {

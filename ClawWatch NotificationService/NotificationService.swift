@@ -29,7 +29,7 @@ final class NotificationService: UNNotificationServiceExtension {
 
         // Telegram delivers localization keys (loc-key/loc-args); surface a
         // sensible title and mark unread badge if present in the payload.
-        if best.title.isEmpty { best.title = "ClawWatch" }
+        if best.title.isEmpty { best.title = "AgentOnDemand" }
         if let badge = request.content.userInfo["badge"] as? Int {
             best.badge = NSNumber(value: badge)
         }

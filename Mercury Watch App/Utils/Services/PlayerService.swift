@@ -22,6 +22,7 @@ class PlayerService: NSObject {
     
     private var audioPlayer: AVAudioPlayer?
     private let logger = LoggerService(PlayerService.self)
+    private let shouldCleanupFile: Bool
     var elapsedTimeTimer: Timer?
     var filePath: URL
     
@@ -30,19 +31,22 @@ class PlayerService: NSObject {
         self.isLoading = true
         self.filePath = audioFilePath
         self.audioDuration = 0
-        super.init()
+        var convertedTemp = false
         
         // if audio file format is oga or ogg, convert to m4a
         if audioFilePath.pathExtension == "oga" || audioFilePath.pathExtension == "ogg" {
             let dest: URL = audioFilePath.deletingPathExtension().appendingPathExtension("m4a")
             
             // Check if file has been already converted
-            if !FileManager.default.fileExists(atPath: dest.absoluteString) {
+            if !FileManager.default.fileExists(atPath: dest.path) {
                 try OGGConverter.convertOpusOGGToM4aFile(src: audioFilePath, dest: dest)
             }
             
             self.filePath = dest
+            convertedTemp = true
         }
+        self.shouldCleanupFile = convertedTemp
+        super.init()
         
         logger.log(self.filePath.absoluteString, level: .debug)
         
@@ -76,7 +80,7 @@ class PlayerService: NSObject {
     }
 
     func cleanupAudioFile() {
-        guard FileManager.default.fileExists(atPath: filePath.path) else { return }
+        guard shouldCleanupFile, FileManager.default.fileExists(atPath: filePath.path) else { return }
         do {
             try FileManager.default.removeItem(at: self.filePath)
         } catch {
@@ -126,8 +130,9 @@ class PlayerService: NSObject {
 extension PlayerService: AVAudioPlayerDelegate {
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         if flag {
-            self.stopPlayingAudio()
-            self.cleanupAudioFile()
+            DispatchQueue.main.async { [weak self] in
+                self?.stopPlayingAudio()
+            }
         }
     }
 }

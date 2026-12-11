@@ -34,6 +34,7 @@ class VoiceNoteRecordViewModel: NSObject {
     
     var state: RecordingState = .recStarted
     var hightlightIndex: Int?
+    var sendError: String?
     var isLoadingPlayerWaveform: Bool = false
     var isPresented: Binding<Bool>
     
@@ -64,11 +65,11 @@ class VoiceNoteRecordViewModel: NSObject {
     }
     
     /// Returns true if has recording permission, false otherwise
-    func onAppear() async -> Bool {
+    @MainActor func onAppear() async -> Bool {
         let hasPermission = await AVAudioApplication.requestRecordPermission()
         if hasPermission {
             self.recorder.initAudioRecorder()
-            self.recorder.startRecordingAudio()
+            return self.recorder.startRecordingAudio()
         }
         
         return hasPermission
@@ -109,11 +110,15 @@ class VoiceNoteRecordViewModel: NSObject {
         
         state = .sending
         
-        sendService.sendVoiceNote(
-            filePath,
-            Int(recorder.elapsedTime)
-        ) {
-            self.isPresented.wrappedValue = false
+        Task { @MainActor in
+            do {
+                try await sendService.sendVoiceNote(filePath, Int(recorder.elapsedTime))
+                isPresented.wrappedValue = false
+            } catch {
+                action.wrappedValue = nil
+                sendError = error.localizedDescription
+                createPlayer()
+            }
         }
     }
     

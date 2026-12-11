@@ -16,9 +16,37 @@ final class TestKeyValueStore {
 
 enum KeychainService {
     static var values: [String: Data] = [:]
-    static func load(key: String) -> Data? { values[key] }
-    static func save(key: String, data: Data) -> Bool { values[key] = data; return true }
-    static func delete(key: String) { values[key] = nil }
+    static func load(key: String, synchronizable: Bool = false) -> Data? { values[key] }
+    @discardableResult
+    static func save(key: String, data: Data, synchronizable: Bool = false) -> Bool { values[key] = data; return true }
+    static func delete(key: String, synchronizable: Bool = false) { values[key] = nil }
+    @discardableResult
+    static func saveString(_ value: String, forKey key: String, synchronizable: Bool = false) -> Bool {
+        if value.isEmpty { delete(key: key, synchronizable: synchronizable); return true }
+        return save(key: key, data: Data(value.utf8), synchronizable: synchronizable)
+    }
+    static func loadString(forKey key: String, synchronizable: Bool = false) -> String? {
+        guard let data = load(key: key, synchronizable: synchronizable) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+    static func migrateSecret(
+        key: String,
+        synchronizable: Bool = false,
+        legacyRead: () -> String?,
+        legacyScrub: () -> Void
+    ) -> String {
+        if let existing = loadString(forKey: key, synchronizable: synchronizable), !existing.isEmpty {
+            legacyScrub()
+            return existing
+        }
+        if let legacy = legacyRead(), !legacy.isEmpty {
+            if saveString(legacy, forKey: key, synchronizable: synchronizable) {
+                legacyScrub()
+            }
+            return legacy
+        }
+        return ""
+    }
 }
 
 struct LoggerService {
@@ -51,20 +79,38 @@ enum AgentAlertService {
     static func raise(_ text: String, critical: Bool) { count += 1 }
 }
 
-final class WSClient {
+public protocol WebSocketTransport: AnyObject {
+    var onOpen: (() -> Void)? { get set }
+    var onText: ((String) -> Void)? { get set }
+    var onData: ((Data) -> Void)? { get set }
+    var onClose: ((String?) -> Void)? { get set }
+    var onWaiting: ((String) -> Void)? { get set }
+    func connect(url: URL, headers: [(String, String)])
+    func connect(endpoint: NWEndpoint, tls: Bool, headers: [(String, String)])
+    func sendText(_ string: String)
+    func sendData(_ data: Data)
+    func close()
+}
+
+public protocol EndpointWebSocketTransport: WebSocketTransport {
+    func connect(endpoint: NWEndpoint, tls: Bool, headers: [(String, String)])
+}
+
+public final class WSClient: EndpointWebSocketTransport {
     static var instances: [WSClient] = []
-    var onOpen: (() -> Void)?
-    var onText: ((String) -> Void)?
-    var onData: ((Data) -> Void)?
-    var onClose: ((String?) -> Void)?
-    var onWaiting: ((String) -> Void)?
+    public var onOpen: (() -> Void)?
+    public var onText: ((String) -> Void)?
+    public var onData: ((Data) -> Void)?
+    public var onClose: ((String?) -> Void)?
+    public var onWaiting: ((String) -> Void)?
     var sent: [[String: Any]] = []
     var closed = false
-    init() { Self.instances.append(self) }
-    func connect(url: URL, headers: [(String, String)] = []) {}
-    func connect(endpoint: NWEndpoint, tls: Bool, headers: [(String, String)] = []) {}
-    func close() { closed = true }
-    func sendText(_ text: String) {
+    public init() { Self.instances.append(self) }
+    public func connect(url: URL, headers: [(String, String)] = []) {}
+    public func connect(endpoint: NWEndpoint, tls: Bool, headers: [(String, String)] = []) {}
+    public func sendData(_ data: Data) {}
+    public func close() { closed = true }
+    public func sendText(_ text: String) {
         sent.append(try! JSONSerialization.jsonObject(with: Data(text.utf8)) as! [String: Any])
     }
     func frame(_ frame: [String: Any]) {

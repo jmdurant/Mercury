@@ -59,8 +59,10 @@ final class WatchBridge {
 """ + watch_method + "\n}\n"
 
     node = source("ClawWatch iOS/OpenClawNodeService.swift")
-    node = "import Observation\n" + node.replace("NSUbiquitousKeyValueStore", "TestKeyValueStore")
+    node = "import Observation\n" + node.replace("import AgentCore\n", "").replace("NSUbiquitousKeyValueStore", "TestKeyValueStore")
     node = node.replace("#if os(iOS)", "#if true")  # Exercise the phone relay branch on the Mac.
+
+    store = source("Mercury Watch App/Utils/Services/AutoResponderStore.swift").replace("import AgentCore\n", "")
 
     voice = source("ClawWatch iOS/LiveVoiceService.swift")
     lifecycle = "    func start(agentId: String? = nil) {" + section(
@@ -141,14 +143,15 @@ enum StatusDataService {
     sensors += "}\n"
 
     generated = []
-    for name, text in [("Responder", query), ("Watch", watch), ("Node", node), ("Voice", voice), ("Sensors", sensors)]:
+    for name, text in [("Responder", query), ("Watch", watch), ("Node", node), ("Store", store), ("Voice", voice), ("Sensors", sensors)]:
         path = tmp / (name + ".swift")
         path.write_text(text)
         generated.append(path)
     executable = tmp / ("AgentRegression_" + uuid.uuid4().hex)
     compile_swift([
-        ROOT / "Mercury Watch App/Utils/Services/AutoResponderStore.swift",
-        ROOT / "ClawWatch iOS/OpenClawTalkRelay.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/AgentTrustPolicy.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawProtocol.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawTalkRelay.swift",
         HERE / "Fixtures.swift", HERE / "Cases.swift", HERE / "TalkCases.swift", *generated,
     ], executable)
     subprocess.run([str(executable)], check=True, timeout=45)
@@ -197,7 +200,11 @@ DispatchQueue.main.asyncAfter(deadline: .now() + 5) { fatalError("WebSocket test
 dispatchMain()
 """)
     executable = tmp / "TransportRegression"
-    compile_swift([ROOT / "ClawWatch iOS/WSClient.swift", main], executable)
+    compile_swift([
+        ROOT / "Packages/AgentCore/Sources/AgentCore/WebSocketTransport.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/WSClient.swift",
+        main,
+    ], executable)
     for mode in ["receive", "cancel"]:
         with socket.socket() as server:
             server.bind(("127.0.0.1", 0))
@@ -275,7 +282,12 @@ DispatchQueue.main.asyncAfter(deadline: .now() + 6) { fatalError("Talk wire test
 dispatchMain()
 """)
     executable = tmp / "TalkWireRegression"
-    compile_swift([ROOT / "ClawWatch iOS/WSClient.swift", ROOT / "ClawWatch iOS/OpenClawTalkRelay.swift", main], executable)
+    compile_swift([
+        ROOT / "Packages/AgentCore/Sources/AgentCore/WebSocketTransport.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/WSClient.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawTalkRelay.swift",
+        main,
+    ], executable)
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
         server.listen()
@@ -360,9 +372,23 @@ dispatchMain()
                 process.communicate()
 
 
+def agent_core_tests():
+    subprocess.run(
+        ["swift", "test", "--package-path", str(ROOT / "Packages/AgentCore")],
+        check=True, timeout=180,
+    )
+
+
 if __name__ == "__main__":
+    agent_core_tests()
     with tempfile.TemporaryDirectory(prefix="mercury-regressions-") as directory:
         tmp = Path(directory)
+        walkie = source("Mercury Watch App/Pages/ChatDetail/Subpages/PTT/PTTTalkViewModel.swift")
+        for framework in ("SwiftUI", "AVFoundation", "CoreMotion"):
+            walkie = walkie.replace(f"import {framework}", "")
+        (tmp / "Walkie.swift").write_text(walkie.replace("@Observable", ""))
+        compile_swift([tmp / "Walkie.swift", HERE / "WalkieCases.swift"], tmp / "walkie")
+        subprocess.run([tmp / "walkie"], check=True, timeout=10)
         lifecycle_tests(tmp)
         websocket_tests(tmp)
         talk_wire_tests(tmp)

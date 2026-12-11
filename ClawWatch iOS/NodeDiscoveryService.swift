@@ -73,6 +73,7 @@ final class NodeDiscoveryService {
             for: .bonjourWithTXTRecord(type: "_openclaw-gw._tcp", domain: "local."),
             using: NWParameters())
         var probes: [NWConnection] = []
+        var probedServices: Set<NWEndpoint> = []
         var finished = false
         func finish(_ endpoint: NWEndpoint?, _ tls: Bool) {
             guard !finished else { return }
@@ -84,6 +85,7 @@ final class NodeDiscoveryService {
         browser.browseResultsChangedHandler = { results, _ in
             for result in results {
                 guard case .service = result.endpoint else { continue }
+                guard probedServices.insert(result.endpoint).inserted else { continue }
                 var tls = false
                 if case let .bonjour(txt) = result.metadata, txt["gatewayTls"] == "1" { tls = true }
                 let probe = NWConnection(to: result.endpoint, using: .tcp)

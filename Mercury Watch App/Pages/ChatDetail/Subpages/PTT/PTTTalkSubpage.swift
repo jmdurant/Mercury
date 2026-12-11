@@ -17,11 +17,17 @@ struct PTTTalkSubpage: View {
     var body: some View {
         VStack(spacing: 8) {
 
-            talkButton()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if vm.canRetrySend {
+                Text(vm.errorMessage ?? "Couldn’t send voice note").font(.caption2)
+                Button("Retry send") { vm.retrySend() }
+                Button("Discard", role: .destructive) { vm.discardRecording() }
+            } else {
+                talkButton()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
 
             if !vm.hasPermission {
-                Text("Microphone access denied")
+                Text("Microphone access required")
                     .font(.caption2)
                     .foregroundStyle(.red)
             }
@@ -42,6 +48,10 @@ struct PTTTalkSubpage: View {
                     .font(.caption2)
             }
         }
+        .alert("Recording failed", isPresented: Binding(
+            get: { !vm.canRetrySend && vm.errorMessage != nil },
+            set: { if !$0 && !vm.canRetrySend { vm.errorMessage = nil } }
+        )) { Button("OK") {} } message: { Text(vm.errorMessage ?? "") }
         .navigationTitle("Walkie-Talkie")
         .task {
             await vm.onAppear()

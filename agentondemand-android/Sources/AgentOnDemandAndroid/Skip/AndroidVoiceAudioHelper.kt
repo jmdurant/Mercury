@@ -1,0 +1,205 @@
+package agent.on.demand.android
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import androidx.core.content.ContextCompat
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.sqrt
+
+object AndroidVoiceAudioHelper {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val playbackExecutor = Executors.newSingleThreadExecutor()
+    private val running = AtomicBoolean(false)
+    private val generation = AtomicInteger(0)
+
+    @Volatile private var recorder: AudioRecord? = null
+    @Volatile private var aec: AcousticEchoCanceler? = null
+    @Volatile private var ns: NoiseSuppressor? = null
+    @Volatile private var track: AudioTrack? = null
+    @Volatile private var captureThread: Thread? = null
+
+    fun hasRecordPermission(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Starts full-duplex PCM16 capture + playback with hardware echo cancellation.
+     * Returns empty string on success, or an actionable error message on failure.
+     */
+    fun start(
+        context: Context,
+        inputSampleRate: Int,
+        outputSampleRate: Int,
+        onCaptured: (String, Double) -> Unit,
+        onPlaybackDone: (Int) -> Unit
+    ): String {
+        stop()
+        if (!hasRecordPermission(context)) {
+            AndroidDeviceBridge.requestRecordAudioPermission()
+            return "Allow microphone permission in Android, then tap Talk again."
+        }
+        val minRecBuf = AudioRecord.getMinBufferSize(
+            inputSampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minRecBuf <= 0) return "Microphone format ($inputSampleRate Hz PCM16) is unavailable on this device."
+
+        val minPlayBuf = AudioTrack.getMinBufferSize(
+            outputSampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minPlayBuf <= 0) return "Audio output format ($outputSampleRate Hz PCM16) is unavailable on this device."
+
+        return try {
+            val rec = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                inputSampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minRecBuf * 2, inputSampleRate / 5)
+            )
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                rec.release()
+                return "Could not initialize Android microphone capture."
+            }
+            if (AcousticEchoCanceler.isAvailable()) {
+                aec = AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
+            }
+            if (NoiseSuppressor.isAvailable()) {
+                ns = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
+            }
+
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val outFormat = AudioFormat.Builder()
+                .setSampleRate(outputSampleRate)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+            val outTrack = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(outFormat)
+                .setBufferSizeInBytes(maxOf(minPlayBuf * 2, outputSampleRate / 2))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            if (outTrack.state != AudioTrack.STATE_INITIALIZED) {
+                rec.release()
+                outTrack.release()
+                return "Could not initialize Android voice playback."
+            }
+
+            recorder = rec
+            track = outTrack
+            val currentGen = generation.incrementAndGet()
+            running.set(true)
+            outTrack.play()
+            rec.startRecording()
+
+            // ~40ms PCM16 frame size (e.g. 1920 bytes at 24 kHz, 1280 bytes at 16 kHz)
+            val chunkBytes = (inputSampleRate / 25) * 2
+            val thread = Thread({
+                val buf = ByteArray(chunkBytes)
+                while (running.get() && generation.get() == currentGen) {
+                    val read = rec.read(buf, 0, buf.size)
+                    if (read > 1) {
+                        val valid = read - (read % 2)
+                        val rms = computeRms(buf, valid)
+                        val b64 = Base64.encodeToString(buf, 0, valid, Base64.NO_WRAP)
+                        mainHandler.post {
+                            if (running.get() && generation.get() == currentGen) {
+                                onCaptured(b64, rms)
+                            }
+                        }
+                    }
+                }
+            }, "AgentVoiceCapture")
+            captureThread = thread
+            thread.start()
+            playbackDoneCallback = onPlaybackDone
+            ""
+        } catch (e: Throwable) {
+            stop()
+            "Voice audio setup failed: ${e.message ?: "unknown error"}"
+        }
+    }
+
+    @Volatile private var playbackDoneCallback: ((Int) -> Unit)? = null
+
+    fun playBase64(base64: String, sequence: Int) {
+        val currentGen = generation.get()
+        if (!running.get()) return
+        val bytes = runCatching { Base64.decode(base64, Base64.DEFAULT) }.getOrNull() ?: return
+        if (bytes.isEmpty()) return
+        playbackExecutor.execute {
+            if (!running.get() || generation.get() != currentGen) return@execute
+            val out = track ?: return@execute
+            runCatching { out.write(bytes, 0, bytes.size, AudioTrack.WRITE_BLOCKING) }
+            mainHandler.post {
+                if (running.get() && generation.get() == currentGen) {
+                    playbackDoneCallback?.invoke(sequence)
+                }
+            }
+        }
+    }
+
+    fun clearPlayback() {
+        val out = track ?: return
+        playbackExecutor.execute {
+            runCatching {
+                out.pause()
+                out.flush()
+                if (running.get()) out.play()
+            }
+        }
+    }
+
+    fun stop() {
+        running.set(false)
+        generation.incrementAndGet()
+        playbackDoneCallback = null
+        runCatching { recorder?.stop() }
+        runCatching { captureThread?.join(200) }
+        captureThread = null
+        runCatching { aec?.release() }; aec = null
+        runCatching { ns?.release() }; ns = null
+        runCatching { recorder?.release() }; recorder = null
+        val oldTrack = track
+        track = null
+        playbackExecutor.execute {
+            runCatching { oldTrack?.pause() }
+            runCatching { oldTrack?.flush() }
+            runCatching { oldTrack?.release() }
+        }
+    }
+
+    private fun computeRms(pcm: ByteArray, length: Int): Double {
+        val samples = length / 2
+        if (samples <= 0) return 0.0
+        var sum = 0.0
+        var i = 0
+        while (i + 1 < length) {
+            val lo = pcm[i].toInt() and 0xFF
+            val hi = pcm[i + 1].toInt()
+            val sample = ((hi shl 8) or lo).toShort().toDouble() / 32768.0
+            sum += sample * sample
+            i += 2
+        }
+        return sqrt(sum / samples)
+    }
+}

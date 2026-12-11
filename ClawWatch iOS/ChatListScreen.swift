@@ -98,9 +98,11 @@ enum PinStore {
 struct ChatListScreen: View {
 
     @Environment(\.scenePhase) private var scenePhase
+    @State private var appState = AppState.shared
     @State private var store = ChatListStore()
     @State private var path: [ChatRow] = []
     @State private var draftBodyByChatId: [Int64: String] = [:]
+    @State private var pendingShareText: String?
     @State private var showAgentSettings = false
     @State private var showLiveVoice = false
 
@@ -123,6 +125,26 @@ struct ChatListScreen: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                if let shared = pendingShareText {
+                    Section {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "square.and.arrow.up.circle.fill")
+                                .foregroundStyle(.blue)
+                                .font(.title3)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Shared text ready — tap a chat to send")
+                                    .font(.caption.weight(.semibold))
+                                Text(shared)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                            Button("Dismiss") { pendingShareText = nil }
+                                .font(.caption)
+                        }
+                    }
+                }
                 section("📌  Pinned", pinnedRows)
                 section("🤖  Agents", agentRows)
                 section("Chats", peopleRows)
@@ -151,18 +173,30 @@ struct ChatListScreen: View {
             .refreshable { await store.load() }
             .task {
                 await store.load()
+                loadPendingShares()
                 openPendingDraft()
+                openPendingNotification()
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
+                    loadPendingShares()
                     openPendingDraft()
+                    openPendingNotification()
+                }
+            }
+            .onChange(of: appState.pendingNotificationChatId) { _, _ in
+                openPendingNotification()
+            }
+            .onChange(of: path) { _, newPath in
+                if !newPath.isEmpty, pendingShareText != nil {
+                    pendingShareText = nil
                 }
             }
             .navigationDestination(for: ChatRow.self) { row in
                 ChatDetailScreen(
                     chatId: row.id,
                     title: row.title,
-                    initialDraft: draftBodyByChatId[row.id] ?? ""
+                    initialDraft: draftBodyByChatId[row.id] ?? pendingShareText ?? ""
                 )
             }
             .alert("Agent id for \(editing?.title ?? "")",
@@ -224,6 +258,42 @@ struct ChatListScreen: View {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    private func loadPendingShares() {
+        let defaults = UserDefaults(suiteName: SharedDataStore.appGroupId)
+        guard let items = defaults?.stringArray(forKey: "pendingShares"), !items.isEmpty else { return }
+        defaults?.removeObject(forKey: "pendingShares")
+        let joined = items
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        if !joined.isEmpty {
+            pendingShareText = joined
+        }
+    }
+
+    private func openPendingNotification() {
+        guard let chatId = appState.pendingNotificationChatId else { return }
+        if let row = store.rows.first(where: { $0.id == chatId }) {
+            appState.pendingNotificationChatId = nil
+            if path.last?.id != row.id { path.append(row) }
+        } else if !store.isLoading {
+            appState.pendingNotificationChatId = nil
+            Task {
+                guard let chat = try? await TDLibManager.shared.client?.getChat(chatId: chatId) else { return }
+                let row = ChatRow(
+                    id: chat.id,
+                    title: chat.title,
+                    subtitle: "",
+                    unread: chat.unreadCount,
+                    date: chat.lastMessage?.date ?? 0
+                )
+                await MainActor.run {
+                    if path.last?.id != row.id { path.append(row) }
                 }
             }
         }

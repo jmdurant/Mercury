@@ -161,6 +161,12 @@ final class TDLibManager {
                 let systemVersion = "\(device.systemName) \(device.systemVersion)"
                 #endif
 
+                #if os(iOS)
+                let useMessageDatabase = true
+                #else
+                let useMessageDatabase = false
+                #endif
+
                 let result = try await self.client?.setTdlibParameters(
                     apiHash: SecretService.apiHash,
                     apiId: SecretService.apiId,
@@ -173,7 +179,7 @@ final class TDLibManager {
                     systemVersion: systemVersion,
                     useChatInfoDatabase: true,
                     useFileDatabase: true,
-                    useMessageDatabase: false,
+                    useMessageDatabase: useMessageDatabase,
                     useSecretChats: true,
                     useTestDc: false
                 )

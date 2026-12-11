@@ -150,61 +150,50 @@ class SendMessageService {
         }
     }
 
-    func sendVoiceNote(_ filePath: URL, _ duration: Int, didProcessAudio: @escaping () -> Void) {
-        
-        Task.detached {
-            do {
-                
-                var audioFilePath = filePath
-                
-                // if audio file format is m4a, convert to ogg for faster upload
-                if audioFilePath.pathExtension == "m4a" {
-                    let dest: URL = audioFilePath.deletingPathExtension().appendingPathExtension("ogg")
-                    
-                    // Check if file has been already converted
-                    if !FileManager.default.fileExists(atPath: dest.absoluteString) {
-                        try OGGConverter.convertM4aFileToOpusOGG(src: audioFilePath, dest: dest)
-                    }
-                    
-                    audioFilePath = dest
-                }
-                
-                let audioFile: InputFile = .inputFileLocal(.init(path: audioFilePath.relativePath))
-                let audioWaveform = try Data(contentsOf: filePath)
-                
-                let audio: InputMessageVoiceNote = .init(
-                    caption: nil,
-                    duration: duration,
-                    selfDestructType: nil,
-                    voiceNote: audioFile,
-                    waveform: audioWaveform
-                )
-                
-                didProcessAudio()
+    func sendVoiceNote(_ filePath: URL, _ duration: Int) async throws {
+        guard let client = TDLibManager.shared.client, let chatId = chat?.id else {
+            throw VoiceNoteError.unavailable
+        }
 
-                let result = try await TDLibManager.shared.client?.sendMessage(
-                    chatId: self.chat?.id,
-                    inputMessageContent: .inputMessageVoiceNote(audio),
-                    options: nil,
-                    replyMarkup: nil,
-                    replyTo: nil,
-                    topicId: nil
-                )
+        var uploadPath = filePath
+        if filePath.pathExtension == "m4a" {
+            uploadPath = filePath.deletingPathExtension().appendingPathExtension("ogg")
+            // A failed conversion may leave a partial file. Always regenerate it on retry.
+            if FileManager.default.fileExists(atPath: uploadPath.path) {
+                try FileManager.default.removeItem(at: uploadPath)
+            }
+            try OGGConverter.convertM4aFileToOpusOGG(src: filePath, dest: uploadPath)
+        }
 
-                self.logger.log(result)
+        let audio = InputMessageVoiceNote(
+            caption: nil, duration: duration, selfDestructType: nil,
+            voiceNote: .inputFileLocal(.init(path: uploadPath.path)), waveform: Data()
+        )
+        let message = try await client.sendMessage(
+            chatId: chatId, inputMessageContent: .inputMessageVoiceNote(audio),
+            options: nil, replyMarkup: nil, replyTo: nil, topicId: nil
+        )
+        if case .messageSendingStateFailed(let failure) = message.sendingState {
+            throw VoiceNoteError.rejected(failure.error.message)
+        }
 
-                // Clean up voice recording files after sending
-                try? FileManager.default.removeItem(at: filePath)
-                if audioFilePath != filePath {
-                    try? FileManager.default.removeItem(at: audioFilePath)
-                }
+        // TDLib can still be uploading its input file when sendMessage returns.
+        if uploadPath != filePath { try? FileManager.default.removeItem(at: filePath) }
+        if message.sendingState == nil { try? FileManager.default.removeItem(at: uploadPath) }
+    }
 
-            } catch {
-                self.logger.log(error, level: .error)
+    private enum VoiceNoteError: LocalizedError {
+        case unavailable
+        case rejected(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: "Open the chat and try sending again."
+            case .rejected(let reason): reason
             }
         }
     }
-    
+
     #if os(watchOS)
     // StickerModel is a watch-only presentation type; the iOS app has no
     // sticker picker yet
@@ -396,8 +385,7 @@ class SendMessageServiceMock: SendMessageService {
         self.onSendMessage(.text(AttributedString(text)))
     }
 
-    override func sendVoiceNote(_ filePath: URL, _ duration: Int, didProcessAudio: @escaping () -> Void) {
-        didProcessAudio()
+    override func sendVoiceNote(_ filePath: URL, _ duration: Int) async throws {
         self.onSendMessage(.voiceNote(model: VoiceNoteModel(getPlayer: {
             return PlayerServiceMock()
         })))

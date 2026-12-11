@@ -13,6 +13,7 @@ import Foundation
 import CryptoKit
 import CoreLocation
 import Network
+import AgentCore
 
 @Observable
 final class OpenClawNodeService: NSObject {
@@ -82,22 +83,63 @@ final class OpenClawNodeService: NSObject {
     /// True when the current/last connection went out over `remoteURL` (the
     /// tunnel) rather than the LAN — lets live voice pick its remote endpoint.
     private(set) var connectedViaRemote = false
-    /// Raw gateway auth token (auth.token) — the master secret. Synced.
+    /// Raw gateway auth token (auth.token) — the master secret. Stored in
+    /// iCloud Keychain (synced) with transparent migration from legacy stores.
     var token: String {
-        get { syncedString("ocGatewayToken") }
-        set { setSynced("ocGatewayToken", newValue) }
+        get {
+            KeychainService.migrateSecret(
+                key: "ocGatewayToken",
+                synchronizable: true,
+                legacyRead: { self.syncedString("ocGatewayToken") },
+                legacyScrub: {
+                    if self.kv.object(forKey: "ocGatewayToken") != nil {
+                        self.kv.removeObject(forKey: "ocGatewayToken")
+                        self.kv.synchronize()
+                    }
+                    UserDefaults.standard.removeObject(forKey: "ocGatewayToken")
+                }
+            )
+        }
+        set {
+            KeychainService.saveString(newValue, forKey: "ocGatewayToken", synchronizable: true)
+            if kv.object(forKey: "ocGatewayToken") != nil {
+                kv.removeObject(forKey: "ocGatewayToken")
+                kv.synchronize()
+            }
+            UserDefaults.standard.removeObject(forKey: "ocGatewayToken")
+        }
     }
 
     // Pairing credentials are LOCAL to each device (identity is per-device).
     /// Scoped, single-use token from a scanned setup QR (auth.bootstrapToken).
     var bootstrapToken: String {
-        get { UserDefaults.standard.string(forKey: "ocBootstrapToken") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "ocBootstrapToken") }
+        get {
+            KeychainService.migrateSecret(
+                key: "ocBootstrapToken",
+                synchronizable: false,
+                legacyRead: { UserDefaults.standard.string(forKey: "ocBootstrapToken") },
+                legacyScrub: { UserDefaults.standard.removeObject(forKey: "ocBootstrapToken") }
+            )
+        }
+        set {
+            KeychainService.saveString(newValue, forKey: "ocBootstrapToken", synchronizable: false)
+            UserDefaults.standard.removeObject(forKey: "ocBootstrapToken")
+        }
     }
     /// Persistent per-device token issued by the gateway on approval.
     var deviceToken: String {
-        get { UserDefaults.standard.string(forKey: "ocDeviceToken") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "ocDeviceToken") }
+        get {
+            KeychainService.migrateSecret(
+                key: "ocDeviceToken",
+                synchronizable: false,
+                legacyRead: { UserDefaults.standard.string(forKey: "ocDeviceToken") },
+                legacyScrub: { UserDefaults.standard.removeObject(forKey: "ocDeviceToken") }
+            )
+        }
+        set {
+            KeychainService.saveString(newValue, forKey: "ocDeviceToken", synchronizable: false)
+            UserDefaults.standard.removeObject(forKey: "ocDeviceToken")
+        }
     }
     var lastRequestId: String = ""
 
@@ -116,13 +158,7 @@ final class OpenClawNodeService: NSObject {
 
     /// Decode a base64url setup code into its parts (no side effects).
     static func decodeSetupCode(_ raw: String) -> (url: String, bootstrapToken: String)? {
-        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        var b64 = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        while b64.count % 4 != 0 { b64 += "=" }
-        guard let data = Data(base64Encoded: b64),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let url = obj["url"] as? String, url.hasPrefix("ws") else { return nil }
-        return (url, (obj["bootstrapToken"] as? String) ?? "")
+        OpenClawSetupCode.decode(raw)
     }
 
     /// Apply a pairing directly (used for the phone→watch hand-off over
@@ -178,6 +214,8 @@ final class OpenClawNodeService: NSObject {
     // once the operator runs `openclaw nodes approve` — no need to tap Connect.
     private var retryWork: DispatchWorkItem?
     private var connectTimeoutWork: DispatchWorkItem?
+    private var pathMonitor: NWPathMonitor?
+    private var lastPathState: (satisfied: Bool, isLocalInterface: Bool)?
     private var connectionGeneration = UUID()
     private var shouldReconnect = false
     private var reconnectAttempts = 0
@@ -276,14 +314,11 @@ final class OpenClawNodeService: NSObject {
     }
 
     private func deviceId(_ pub: Curve25519.Signing.PublicKey) -> String {
-        SHA256.hash(data: pub.rawRepresentation).map { String(format: "%02x", $0) }.joined()
+        OpenClawSigning.deviceId(for: pub)
     }
 
     private func base64url(_ data: Data) -> String {
-        data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+        OpenClawSigning.base64url(data)
     }
 
     // Talk uses its own operator grant; a node token never authorizes voice.
@@ -313,9 +348,10 @@ final class OpenClawNodeService: NSObject {
         let identity = loadOrCreateIdentity()
         let signedAt = Int64(Date().timeIntervalSince1970 * 1000)
         let scopes = ["operator.talk"]
-        let payload = ["v3", identity.deviceId, operatorClientId, "ui", "operator",
-                       scopes.joined(separator: ","), String(signedAt), credential, nonce,
-                       platformName, deviceFamilyName].joined(separator: "|")
+        let payload = OpenClawSigning.v3Payload(
+            deviceId: identity.deviceId, clientId: operatorClientId, mode: "ui", role: "operator",
+            scopes: scopes, signedAtMs: signedAt, credential: credential, nonce: nonce,
+            platform: platformName, deviceFamily: deviceFamilyName)
         guard let signature = try? identity.privateKey.signature(for: Data(payload.utf8)) else { return nil }
         return [
             "minProtocol": protocolVersion, "maxProtocol": protocolVersion,
@@ -331,7 +367,7 @@ final class OpenClawNodeService: NSObject {
     }
 
     /// Voice can start independently of the sensor node, including on a standalone Watch.
-    func connectVoiceGateway(_ client: WSClient, isCurrent: @escaping () -> Bool,
+    func connectVoiceGateway(_ client: WebSocketTransport, isCurrent: @escaping () -> Bool,
                              failure: @escaping (String) -> Void) {
         func validURL(_ text: String) -> URL? {
             guard let url = URL(string: text), let host = url.host, !host.isEmpty,
@@ -340,8 +376,9 @@ final class OpenClawNodeService: NSObject {
         }
         func dial(_ url: URL, endpoint: NWEndpoint? = nil, tls: Bool = false) {
             guard isCurrent() else { return }
-            if let endpoint, (url.path.isEmpty || url.path == "/"), url.query == nil {
-                client.connect(endpoint: endpoint, tls: tls, headers: cfHeaders)
+            if let endpointClient = client as? EndpointWebSocketTransport,
+               let endpoint, (url.path.isEmpty || url.path == "/"), url.query == nil {
+                endpointClient.connect(endpoint: endpoint, tls: tls, headers: cfHeaders)
             } else {
                 client.connect(url: url, headers: cfHeaders)
             }
@@ -366,10 +403,10 @@ final class OpenClawNodeService: NSObject {
 
     /// v3 signature payload, byte-identical to OpenClaw's buildDeviceAuthPayloadV3
     private func v3Payload(deviceId: String, signedAtMs: Int64, nonce: String) -> String {
-        [
-            "v3", deviceId, clientId, "node", "node", "",
-            String(signedAtMs), activeCredential, nonce, platformName, deviceFamilyName,
-        ].joined(separator: "|")
+        OpenClawSigning.v3Payload(
+            deviceId: deviceId, clientId: clientId, mode: "node", role: "node",
+            scopes: [], signedAtMs: signedAtMs, credential: activeCredential,
+            nonce: nonce, platform: platformName, deviceFamily: deviceFamilyName)
     }
 
     // MARK: - Lifecycle
@@ -388,6 +425,66 @@ final class OpenClawNodeService: NSObject {
         // switching is reliable (a stale endpoint from home won't connect away
         // and would otherwise block the tunnel fallback).
         discoveredEndpoint = nil
+        startPathMonitor()
+        dial()
+    }
+
+    private func startPathMonitor() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = path.status == .satisfied
+            let isLocal = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+            self?.handleNetworkPathChange(satisfied: satisfied, isLocalInterface: isLocal)
+        }
+        monitor.start(queue: .main)
+    }
+
+    private func stopPathMonitor() {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        lastPathState = nil
+    }
+
+    /// Re-evaluate LAN vs Cloudflare Tunnel immediately when Wi-Fi ↔ Cellular
+    /// changes or connectivity returns, instead of waiting for a dead socket.
+    func handleNetworkPathChange(satisfied: Bool, isLocalInterface: Bool) {
+        let current = (satisfied: satisfied, isLocalInterface: isLocalInterface)
+        guard let previous = lastPathState else {
+            lastPathState = current
+            return
+        }
+        guard previous.satisfied != current.satisfied || previous.isLocalInterface != current.isLocalInterface else {
+            return
+        }
+        lastPathState = current
+        guard shouldReconnect, satisfied else { return }
+
+        let recoveredConnectivity = !previous.satisfied && current.satisfied
+        let interfaceChanged = previous.isLocalInterface != current.isLocalInterface
+        let hasFailover = !remoteURL.isEmpty && (URL(string: gatewayURL)?.host.map(Self.isPrivateLANHost) ?? false)
+
+        let shouldRedial: Bool
+        switch status {
+        case .error, .connecting:
+            shouldRedial = recoveredConnectivity || interfaceChanged
+        case .connected:
+            shouldRedial = interfaceChanged && (hasFailover || (!current.isLocalInterface && !connectedViaRemote))
+        case .idle, .pending:
+            shouldRedial = false
+        }
+        guard shouldRedial else { return }
+
+        retryWork?.cancel(); retryWork = nil
+        connectTimeoutWork?.cancel(); connectTimeoutWork = nil
+        ws?.close(); ws = nil
+        closeOperator()
+        discoveredEndpoint = nil
+        reconnectAttempts = 0
+        lastEvent = current.isLocalInterface
+            ? "Network changed to Wi-Fi — rechecking gateway…"
+            : "Network changed to Cellular — switching route…"
         dial()
     }
 
@@ -455,14 +552,7 @@ final class OpenClawNodeService: NSObject {
     /// True for hosts on the local network (private IPv4 or an mDNS `.local`
     /// name), where Bonjour discovery can establish whether we are at home.
     static func isPrivateLANHost(_ host: String) -> Bool {
-        if host.hasSuffix(".local") { return true }
-        let parts = host.split(separator: ".")
-        guard parts.count == 4, parts.allSatisfy({ Int($0) != nil }),
-              let a = Int(parts[0]), let b = Int(parts[1]) else { return false }
-        if a == 10 { return true }
-        if a == 192 && b == 168 { return true }
-        if a == 172 && (16...31).contains(b) { return true }
-        return false
+        OpenClawNetworkPolicy.isPrivateLANHost(host)
     }
 
     private func openWebSocket(url: URL) {
@@ -531,6 +621,7 @@ final class OpenClawNodeService: NSObject {
         shouldReconnect = false
         if disableAutoConnect { isAutoConnect = false }
         connectionGeneration = UUID()
+        stopPathMonitor()
         retryWork?.cancel(); retryWork = nil
         connectTimeoutWork?.cancel(); connectTimeoutWork = nil
         ws?.close()
@@ -560,6 +651,11 @@ final class OpenClawNodeService: NSObject {
         NSUbiquitousKeyValueStore.default.synchronize()
         KeychainService.delete(key: "ocNodePrivateKey")   // new identity next time
         KeychainService.delete(key: "ocTalkDeviceToken")
+        KeychainService.delete(key: "ocBootstrapToken")
+        KeychainService.delete(key: "ocDeviceToken")
+        KeychainService.delete(key: "ocGatewayToken", synchronizable: true)
+        KeychainService.delete(key: "liveVoiceToken", synchronizable: true)
+        KeychainService.delete(key: "cfAccessClientSecret", synchronizable: true)
         discoveredEndpoint = nil
         agents = []
         agentsDefaultId = ""
@@ -605,11 +701,11 @@ final class OpenClawNodeService: NSObject {
                 if let issued, !issued.isEmpty {
                     deviceToken = issued
                     bootstrapToken = ""
-                    NSLog("OPENCLAW captured device token (\(issued.count) chars)")
+                    logger.log("Captured device token (\(issued.count) chars)")
                 } else {
                     let authKeys = auth.map { Array($0.keys) } ?? []
                     let payloadKeys = payload.map { Array($0.keys) } ?? []
-                    NSLog("OPENCLAW hello-ok had NO device token; auth keys=\(authKeys) payload keys=\(payloadKeys)")
+                    logger.log("hello-ok had NO device token; auth keys=\(authKeys) payload keys=\(payloadKeys)")
                 }
                 fetchAgents()   // agents.list over this same node connection
             } else {
@@ -766,10 +862,9 @@ final class OpenClawNodeService: NSObject {
     /// spacing and case) — so a Telegram chat named after an agent auto-routes
     /// to it without a manual per-chat toggle.
     func agent(forChatTitle title: String) -> OCAgent? {
-        func norm(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
-        let t = norm(title)
+        let t = OpenClawVoiceRouting.normalizeName(title)
         guard !t.isEmpty else { return nil }
-        return agents.first { norm($0.name) == t }
+        return agents.first { OpenClawVoiceRouting.normalizeName($0.name) == t }
     }
 
     private func handleAgentsList(_ obj: [String: Any]) {
@@ -873,18 +968,7 @@ final class OpenClawNodeService: NSObject {
 
     /// Errors belong in the protocol envelope, not in a successful payload.
     static func invocationResult(id: String, nodeId: String, result: [String: Any]) -> [String: Any] {
-        var envelope: [String: Any] = ["id": id, "nodeId": nodeId]
-        if let message = result["error"] as? String {
-            envelope["ok"] = false
-            envelope["error"] = ["code": result["code"] as? String ?? "UNAVAILABLE", "message": message]
-        } else if let data = try? JSONSerialization.data(withJSONObject: result) {
-            envelope["ok"] = true
-            envelope["payloadJSON"] = String(decoding: data, as: UTF8.self)
-        } else {
-            envelope["ok"] = false
-            envelope["error"] = ["code": "INTERNAL_ERROR", "message": "Could not encode command result"]
-        }
-        return envelope
+        OpenClawInvocation.resultEnvelope(id: id, nodeId: nodeId, result: result)
     }
 
     private func runCommand(_ command: String, params: [String: Any]) async -> [String: Any] {

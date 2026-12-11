@@ -13,6 +13,8 @@ struct ClawWatchApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
+    // Keeps the shared app-group unread count & widget timelines updated
+    private let unreadCountBridge = UnreadCountBridge()
     // Auto-plays incoming voice notes in walkie-talkie chats
     private let pttService = PTTService()
     // Retain the subscriber for the lifetime of the app, as on watchOS.

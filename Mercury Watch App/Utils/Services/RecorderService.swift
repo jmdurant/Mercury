@@ -22,17 +22,7 @@ class RecorderService {
     var waveformTimer: Timer?
     
     init(recFilePath: URL) {
-        
-        // Recording file path
         self.recFilePath = recFilePath
-        
-        waveformTimer = Timer.scheduledTimer(
-            withTimeInterval: RecorderService.updateInterval,
-            repeats: true,
-            block: { [weak self] _ in
-                self?.updateWaveform()
-            }
-        )
     }
     
     deinit {
@@ -53,7 +43,7 @@ class RecorderService {
                 AVSampleRateKey: 48000,
                 AVEncoderBitRateKey: 256000,
                 AVNumberOfChannelsKey: 1,
-                AVEncoderAudioQualityKey: .max
+                AVEncoderAudioQualityKey: AVAudioQuality.max.rawValue
             ]
             
             audioRecorder = try AVAudioRecorder(url: recFilePath, settings: recSettings)
@@ -63,16 +53,6 @@ class RecorderService {
         } catch {
             logger.log(error, level: .error)
             return
-        }
-    }
-    
-    func startDataTimer() {
-        guard let timer = self.waveformTimer else { return }
-        let queue = DispatchQueue.global(qos: .userInteractive)
-        
-        queue.async {
-            RunLoop.current.add(timer, forMode: .default)
-            RunLoop.current.run()
         }
     }
     
@@ -99,22 +79,26 @@ class RecorderService {
         let scaledNormalizedValue = (normalizedValue * (normalizationTo.max - normalizationTo.min)) + normalizationTo.min
         
         self.waveformSamples.append(scaledNormalizedValue)
-        self.elapsedTime += RecorderService.updateInterval
+        self.elapsedTime = audioRecorder?.currentTime ?? elapsedTime
         
     }
     
-    func startRecordingAudio() {
-        logger.log("Start recording")
-        audioRecorder?.record()
-        startDataTimer()
+    func startRecordingAudio() -> Bool {
+        guard audioRecorder?.record() == true else { return false }
+        waveformTimer = Timer.scheduledTimer(withTimeInterval: Self.updateInterval, repeats: true) { [weak self] _ in
+            self?.updateWaveform()
+        }
+        return true
     }
-    
+
     func stopRecordingAudio() {
-        logger.log("Stop recording")
+        if let audioRecorder, audioRecorder.isRecording {
+            elapsedTime = audioRecorder.currentTime
+        }
         audioRecorder?.stop()
         waveformTimer?.invalidate()
     }
-    
+
     func clearWaveform() {
         waveformSamples = []
     }
