@@ -24,9 +24,6 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         NotificationService.registerCategories()
         NotificationService.requestAuthorization()
 
-        // Health data for status replies / the agent channel
-        StatusDataService.requestHealthPermissions()
-
         // Background refresh
         BackgroundSyncService.registerBackgroundTask()
         BackgroundSyncService.scheduleNextRefresh()

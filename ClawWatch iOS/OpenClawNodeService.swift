@@ -47,8 +47,8 @@ final class OpenClawNodeService: NSObject {
     /// locally and, if enabled and idle, connect — turnkey watch setup.
     @objc private func iCloudConfigChanged() {
         Task { @MainActor in
-            if !self.gatewayURL.isEmpty, self.isAutoConnect, self.status == .idle {
-                self.lastEvent = "Config synced from iPhone"
+            if self.status == .idle, self.isAutoConnect, !self.gatewayURL.isEmpty || !self.remoteURL.isEmpty {
+                self.lastEvent = "Gateway settings synced"
                 self.start()
             }
         }
@@ -161,27 +161,91 @@ final class OpenClawNodeService: NSObject {
         OpenClawSetupCode.decode(raw)
     }
 
-    /// Apply a pairing directly (used for the phone→watch hand-off over
-    /// WatchConnectivity). Clears the old device token so it re-pairs.
-    func applyPairing(url: String, bootstrapToken: String) {
-        guard url.hasPrefix("ws") else { return }
-        gatewayURL = url
-        self.bootstrapToken = bootstrapToken
-        deviceToken = ""
-        lastEvent = "Paired from iPhone — connecting…"
+    /// Remote connections require TLS. Allow cleartext only for a local gateway.
+    static func validGateway(_ value: String, remote: Bool = false) -> Bool {
+        guard let url = OpenClawNetworkPolicy.validWebSocketURL(value),
+              let host = url.host, url.user == nil, url.password == nil, url.fragment == nil,
+              !value.contains(where: { $0.isWhitespace }) else { return false }
+        return url.scheme == "wss" || (!remote && (isPrivateLANHost(host) || host == "localhost" || host == "127.0.0.1"))
     }
 
-    /// Decode a scanned/pasted setup code (base64url JSON {url, bootstrapToken})
-    /// and apply it. Clears any old device token so we re-pair cleanly.
+    private func prepareReplacement() {
+        stop(disableAutoConnect: false)
+        resetVoiceAccess()
+        activeURL = nil
+        discoveredEndpoint = nil
+        connectedViaRemote = false
+        agents = []
+        agentsDefaultId = ""
+        deviceToken = ""
+        bootstrapToken = ""
+    }
+
+    /// Apply the complete form only after validation. An edited address must never
+    /// receive the previous gateway's device grant or an old tunnel fallback.
+    @discardableResult
+    func configureGateway(primary: String, remote: String, gatewayToken: String,
+                          clientID: String, clientSecret: String) -> Bool {
+        guard !primary.isEmpty || !remote.isEmpty,
+              primary.isEmpty || Self.validGateway(primary),
+              remote.isEmpty || Self.validGateway(remote, remote: true),
+              clientID.isEmpty == clientSecret.isEmpty else { return false }
+        let sameGateway = primary == gatewayURL && remote == remoteURL
+        if !sameGateway {
+            prepareReplacement()
+        } else if gatewayToken != token {
+            // Adding a Talk token must preserve a pending or approved node pairing.
+            stop(disableAutoConnect: false)
+            resetVoiceAccess()
+        } else {
+            stop(disableAutoConnect: false)
+        }
+        gatewayURL = primary
+        remoteURL = remote
+        token = gatewayToken
+        CloudflareAccess.clientId = clientID
+        CloudflareAccess.clientSecret = clientSecret
+        guard token == gatewayToken, CloudflareAccess.clientSecret == clientSecret else {
+            lastEvent = "Could not save credentials. Unlock the device and try again."
+            return false
+        }
+        start()
+        return true
+    }
+
+    @discardableResult
+    func applyPairing(url: String, bootstrapToken: String) -> Bool {
+        guard Self.validGateway(url), !bootstrapToken.isEmpty else { return false }
+        let changed = url != gatewayURL && url != remoteURL
+        prepareReplacement()
+        if changed {
+            remoteURL = ""
+            token = ""
+            CloudflareAccess.clientId = ""
+            CloudflareAccess.clientSecret = ""
+        }
+        if url != remoteURL { gatewayURL = url }
+        self.bootstrapToken = bootstrapToken
+        guard self.bootstrapToken == bootstrapToken else {
+            lastEvent = "Unable to save the setup code."
+            return false
+        }
+        start()
+        return true
+    }
+
     @discardableResult
     func applySetupCode(_ raw: String) -> Bool {
         guard let (url, bt) = Self.decodeSetupCode(raw) else { return false }
-        gatewayURL = url
-        bootstrapToken = bt
-        deviceToken = ""
-        lastEvent = "Setup code applied — connect to pair"
-        return true
+        return applyPairing(url: url, bootstrapToken: bt)
     }
+
+    func resumeIfEnabled() {
+        guard isAutoConnect, !gatewayURL.isEmpty || !remoteURL.isEmpty,
+              status == .idle || (status == .error && retryWork == nil && shouldReconnect) else { return }
+        start()
+    }
+
     /// Reconnect the node automatically once the user has enabled it (synced).
     var isAutoConnect: Bool {
         get { kv.object(forKey: "ocAutoConnect") as? Bool ?? UserDefaults.standard.bool(forKey: "ocAutoConnect") }
@@ -268,8 +332,8 @@ final class OpenClawNodeService: NSObject {
     }
 
     /// Cloudflare Access headers for the WebSocket upgrade, when configured.
-    private var cfHeaders: [(String, String)] {
-        CloudflareAccess.isConfigured
+    private func cfHeaders(for url: URL) -> [(String, String)] {
+        url.scheme == "wss" && CloudflareAccess.isConfigured
             ? [("CF-Access-Client-Id", CloudflareAccess.clientId),
                ("CF-Access-Client-Secret", CloudflareAccess.clientSecret)]
             : []
@@ -378,9 +442,9 @@ final class OpenClawNodeService: NSObject {
             guard isCurrent() else { return }
             if let endpointClient = client as? EndpointWebSocketTransport,
                let endpoint, (url.path.isEmpty || url.path == "/"), url.query == nil {
-                endpointClient.connect(endpoint: endpoint, tls: tls, headers: cfHeaders)
+                endpointClient.connect(endpoint: endpoint, tls: tls, headers: tls ? cfHeaders(for: url) : [])
             } else {
-                client.connect(url: url, headers: cfHeaders)
+                client.connect(url: url, headers: cfHeaders(for: url))
             }
         }
         if status == .connected, let activeURL {
@@ -433,7 +497,8 @@ final class OpenClawNodeService: NSObject {
         guard pathMonitor == nil else { return }
         let monitor = NWPathMonitor()
         pathMonitor = monitor
-        monitor.pathUpdateHandler = { [weak self] path in
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            guard let monitor, self?.pathMonitor === monitor else { return }
             let satisfied = path.status == .satisfied
             let isLocal = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
             self?.handleNetworkPathChange(satisfied: satisfied, isLocalInterface: isLocal)
@@ -563,7 +628,7 @@ final class OpenClawNodeService: NSObject {
 
         // Debug: show exactly what we're dialing + which credential/headers.
         let cred = deviceToken.isEmpty ? (bootstrapToken.isEmpty ? "raw-token" : "bootstrap") : "device-token"
-        let cf = CloudflareAccess.isConfigured ? " +CF-Access" : ""
+        let cf = cfHeaders(for: url).isEmpty ? "" : " +CF-Access"
         let via = discoveredEndpoint != nil ? "endpoint" : "\(url.host ?? "?"):\(url.port ?? 0)"
         lastEvent = "Dialing \(via) [\(cred)]\(cf)"
 
@@ -607,9 +672,9 @@ final class OpenClawNodeService: NSObject {
             }
         }
         if let ep = discoveredEndpoint, (url.path.isEmpty || url.path == "/"), url.query == nil {
-            client.connect(endpoint: ep, tls: discoveredTls, headers: cfHeaders)
+            client.connect(endpoint: ep, tls: discoveredTls, headers: discoveredTls ? cfHeaders(for: url) : [])
         } else {
-            client.connect(url: url, headers: cfHeaders)
+            client.connect(url: url, headers: cfHeaders(for: url))
         }
     }
 
@@ -778,9 +843,9 @@ final class OpenClawNodeService: NSObject {
         }
         if let ep = discoveredEndpoint, let target,
            (target.path.isEmpty || target.path == "/"), target.query == nil {
-            client.connect(endpoint: ep, tls: discoveredTls, headers: cfHeaders)
+            client.connect(endpoint: ep, tls: discoveredTls, headers: discoveredTls ? cfHeaders(for: target) : [])
         } else if let target, target.scheme?.hasPrefix("ws") == true {
-            client.connect(url: target, headers: cfHeaders)
+            client.connect(url: target, headers: cfHeaders(for: target))
         }
     }
 

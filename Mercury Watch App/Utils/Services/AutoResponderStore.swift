@@ -246,15 +246,18 @@ enum AutoResponderStore {
         AgentTrustPolicy.allowedOpenURL(raw)
     }
 
-    /// Consent defaults to all-granted (opt-out) to preserve current behaviour.
+    // Preserve saved choices. New installations opt into Health explicitly.
+    private static var defaultConsent: [String] {
+        Consent.allCases.filter { $0 != .health }.map(\.rawValue)
+    }
     static func isConsented(_ c: Consent) -> Bool {
         guard let raw = UserDefaults.standard.array(forKey: consentKey) as? [String]
-        else { return true }
+        else { return defaultConsent.contains(c.rawValue) }
         return raw.contains(c.rawValue)
     }
     static func setConsent(_ c: Consent, _ on: Bool) {
         var set = Set(UserDefaults.standard.array(forKey: consentKey) as? [String]
-                      ?? Consent.allCases.map(\.rawValue))
+                      ?? defaultConsent)
         if on { set.insert(c.rawValue) } else { set.remove(c.rawValue) }
         UserDefaults.standard.set(Array(set), forKey: consentKey)
     }

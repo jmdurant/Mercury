@@ -95,7 +95,6 @@ final class WatchBridge: NSObject, WCSessionDelegate {
               let bt = userInfo["bootstrapToken"] as? String else { return }
         Task { @MainActor in
             OpenClawNodeService.shared.applyPairing(url: url, bootstrapToken: bt)
-            OpenClawNodeService.shared.start()
         }
         #endif
     }

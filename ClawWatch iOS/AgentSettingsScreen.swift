@@ -23,6 +23,18 @@ struct AgentSettingsScreen: View {
     @State private var showResetConfirm = false
     @State private var showScanner = false
     @State private var pasteCode = ""
+    @State private var setupError = false
+
+    private func pair(_ code: String) {
+        guard node.applySetupCode(code) else { setupError = true; return }
+        nodeURL = node.gatewayURL
+        remoteURL = node.remoteURL
+        nodeToken = node.token
+        cfId = CloudflareAccess.clientId
+        cfSecret = CloudflareAccess.clientSecret
+        pasteCode = ""
+    }
+
     @State private var showWatchScanner = false
     @State private var watchPairStatus = ""
     @State private var cfId: String = CloudflareAccess.clientId
@@ -66,8 +78,14 @@ struct AgentSettingsScreen: View {
                     ForEach(AutoResponderStore.Consent.allCases) { c in
                         Toggle(c.label, isOn: Binding(
                             get: { AutoResponderStore.isConsented(c) },
-                            set: { AutoResponderStore.setConsent(c, $0) }
+                            set: { enabled in
+                                AutoResponderStore.setConsent(c, enabled)
+                                if c == .health && enabled { StatusDataService.requestHealthPermissions() }
+                            }
                         ))
+                    }
+                    if AutoResponderStore.isConsented(.health) {
+                        Button("Review Health access") { StatusDataService.requestHealthPermissions() }
                     }
                 } header: {
                     Text("Agent may access")
@@ -85,12 +103,10 @@ struct AgentSettingsScreen: View {
                         Label("Scan setup QR", systemImage: "qrcode.viewfinder")
                     }
                     HStack {
-                        TextField("or paste setup code", text: $pasteCode)
+                        SecureField("or paste setup code", text: $pasteCode)
                             .autocorrectionDisabled().textInputAutocapitalization(.never)
                         Button("Apply") {
-                            if node.applySetupCode(pasteCode) {
-                                nodeURL = node.gatewayURL; pasteCode = ""
-                            }
+                            pair(pasteCode)
                         }
                         .disabled(pasteCode.isEmpty)
                     }
@@ -283,10 +299,15 @@ struct AgentSettingsScreen: View {
                 }
             }
             .navigationTitle("Agent Access")
+            .alert("Could not pair", isPresented: $setupError) {
+                Button("OK") {}
+            } message: {
+                Text("Use a fresh OpenClaw code with a valid local or secure gateway address and bootstrap token.")
+            }
             .sheet(isPresented: $showScanner) {
                 NavigationStack {
                     QRScannerView { code in
-                        if node.applySetupCode(code) { nodeURL = node.gatewayURL }
+                        pair(code)
                         showScanner = false
                     }
                     .ignoresSafeArea()
@@ -298,7 +319,7 @@ struct AgentSettingsScreen: View {
             .sheet(isPresented: $showWatchScanner) {
                 NavigationStack {
                     QRScannerView { code in
-                        if let (url, bt) = OpenClawNodeService.decodeSetupCode(code), !bt.isEmpty {
+                        if let (url, bt) = OpenClawNodeService.decodeSetupCode(code), OpenClawNodeService.validGateway(url), !bt.isEmpty {
                             let sent = WatchBridge.shared.sendPairingToWatch(url: url, bootstrapToken: bt)
                             watchPairStatus = sent
                                 ? "Sent to watch — open AgentOnDemand on the watch, then approve it on the gateway."

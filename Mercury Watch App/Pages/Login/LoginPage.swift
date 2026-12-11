@@ -34,6 +34,13 @@ struct LoginPage: View {
                     .opacity(vm.showFullscreenQR ? 0 : 1)
             }
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !vm.showFullscreenQR {
+                        NavigationLink { WatchAgentConversation() } label: {
+                            Label("Talk to Agent", systemImage: "waveform")
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarLeading) {
                     Button(
                         "Info",

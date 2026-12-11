@@ -59,6 +59,7 @@ struct WatchAgentConversation: View {
                 Section("Assistant") { Text(voice.assistantTranscript) }
             }
             if !active {
+                NavigationLink("Agent settings") { WatchAgentSettings() }
                 let binding = Binding(get: { selectedAgent }, set: { value in
                     selection = value
                     if let chatId { voice.setAgentId(value, forChat: chatId) }

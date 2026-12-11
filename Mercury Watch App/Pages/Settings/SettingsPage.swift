@@ -11,10 +11,6 @@ struct SettingsPage: View {
     
     @State private var vm: SettingsViewModel
 
-    @State private var voiceAgentId = LiveVoiceService.shared.defaultAgentId
-    @State private var deviceName = OpenClawNodeService.shared.displayName
-    @State private var showResetConfirm = false
-
     init() {
         let model: SettingsViewModel = AppState.shared.isMock
             ? SettingsViewModelMock()
@@ -89,137 +85,8 @@ struct SettingsPage: View {
             pttSettingsView()
         }
         .sheet(isPresented: $vm.showAgentSettings) {
-            agentSettingsView()
+            NavigationStack { WatchAgentSettings() }
         }
-    }
-
-    @ViewBuilder
-    func agentSettingsView() -> some View {
-        List {
-            Section {
-                ForEach(AutoResponderStore.Consent.allCases) { c in
-                    Toggle(c.label, isOn: Binding(
-                        get: { AutoResponderStore.isConsented(c) },
-                        set: { AutoResponderStore.setConsent(c, $0) }
-                    ))
-                    .font(.caption)
-                }
-            } header: {
-                Text("Agent may access")
-            } footer: {
-                Text("Controls which data/actions designated assistant chats can request")
-            }
-
-            Section {
-                let node = OpenClawNodeService.shared
-                Text("Node: \(node.status.rawValue)").font(.caption)
-                if !node.lastEvent.isEmpty {
-                    Text(node.lastEvent).font(.caption2).foregroundStyle(.secondary)
-                }
-                Button(node.status == .connected || node.status == .connecting ? "Disconnect" : "Connect Node") {
-                    if node.status == .idle || node.status == .error { node.start() } else { node.stop() }
-                }
-                .font(.caption)
-
-                // Standalone setup: discover the gateway on Wi-Fi
-                let discovery = NodeDiscoveryService.shared
-                Button {
-                    discovery.isBrowsing ? discovery.stop() : discovery.start()
-                } label: {
-                    Text(discovery.isBrowsing ? "Searching…" : "Find on network").font(.caption)
-                }
-                ForEach(discovery.gateways) { gw in
-                    Button {
-                        node.useDiscovered(endpoint: gw.endpoint, tls: gw.tls, url: gw.url)
-                        discovery.stop()
-                    } label: {
-                        Text(gw.name).font(.caption2)
-                    }
-                }
-
-                TextField("Device name", text: $deviceName)
-                    .font(.caption2)
-                    .onChange(of: deviceName) { _, v in node.displayName = v }
-
-                Button("Reset Setup", role: .destructive) { showResetConfirm = true }
-                    .font(.caption)
-                    .confirmationDialog("Reset OpenClaw setup?", isPresented: $showResetConfirm, titleVisibility: .visible) {
-                        Button("Reset everything", role: .destructive) {
-                            node.resetSetup()
-                            deviceName = node.displayName
-                            voiceAgentId = ""
-                        }
-                        Button("Cancel", role: .cancel) {}
-                    }
-            } header: {
-                Text("OpenClaw node")
-            } footer: {
-                Text("Config syncs from iPhone via iCloud. Standalone, tap Find on network to discover the gateway on Wi-Fi. Connects while in the foreground.")
-            }
-
-            Section {
-                let voice = LiveVoiceService.shared
-                let node = OpenClawNodeService.shared
-                Text("Voice: \(voice.state.rawValue)").font(.caption)
-                Picker("Voice service", selection: Binding(get: { voice.backend }, set: { voice.backend = $0 })) {
-                    ForEach(LiveVoiceService.Backend.allCases) { backend in Text(backend.label).tag(backend) }
-                }
-                .disabled(voice.state == .live || voice.state == .connecting)
-                if voice.backend == .openClaw {
-                    Picker("Model", selection: Binding(get: { voice.talkModel }, set: { voice.talkModel = $0 })) {
-                        ForEach(LiveVoiceService.TalkModel.allCases) { model in Text(model.label).tag(model) }
-                    }
-                    .disabled(voice.state == .live || voice.state == .connecting)
-                }
-                if let error = voice.lastError {
-                    Text(error).font(.caption2).foregroundStyle(.red)
-                }
-                if let notice = voice.notice {
-                    Text(notice).font(.caption2).foregroundStyle(.orange)
-                }
-
-                // Agent picker — fed by the gateway roster (node connected)
-                if !node.agents.isEmpty {
-                    Picker("Agent", selection: $voiceAgentId) {
-                        ForEach(node.agents) { agent in
-                            Text(agent.name).tag(agent.id)
-                        }
-                    }
-                    .font(.caption)
-                    .onChange(of: voiceAgentId) { _, id in voice.defaultAgentId = id }
-                } else if !voice.defaultAgentId.isEmpty {
-                    Text("Agent: \(voice.defaultAgentId)").font(.caption2).foregroundStyle(.secondary)
-                }
-
-                Button(voice.state == .live || voice.state == .connecting ? "End" : "Talk to Agent") {
-                    if voice.state == .live || voice.state == .connecting { voice.stop() }
-                    else { voice.start(agentId: voiceAgentId.isEmpty ? nil : voiceAgentId) }
-                }
-                .font(.caption)
-                if !voice.assistantTranscript.isEmpty {
-                    Text(voice.assistantTranscript).font(.caption2).lineLimit(8)
-                }
-            } header: {
-                Text("Live voice")
-            } footer: {
-                Text("Voice settings sync with iPhone. OpenClaw Talk uses the Gateway connection; Custom uses your saved voice server. Keep the app open while connecting.")
-            }
-
-            Section("Recent agent activity") {
-                let log = AutoResponderStore.auditLog()
-                if log.isEmpty {
-                    Text("No activity yet").font(.caption2).foregroundStyle(.secondary)
-                } else {
-                    ForEach(log.prefix(20), id: \.self) { entry in
-                        Text(entry).font(.system(.caption2, design: .monospaced))
-                    }
-                    Button("Clear Log", role: .destructive) {
-                        AutoResponderStore.clearAudit()
-                    }
-                }
-            }
-        }
-        .navigationTitle("Agent Access")
     }
 
     @ViewBuilder
@@ -421,4 +288,233 @@ struct SettingsPage: View {
 
 #Preview(traits: .mock()) {
     SettingsPage()
+}
+
+
+struct WatchAgentSettings: View {
+    @State private var voiceAgentId = LiveVoiceService.shared.defaultAgentId
+    @State private var deviceName = OpenClawNodeService.shared.displayName
+    @State private var showResetConfirm = false
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(AutoResponderStore.Consent.allCases) { c in
+                    Toggle(c.label, isOn: Binding(
+                        get: { AutoResponderStore.isConsented(c) },
+                        set: { enabled in
+                            AutoResponderStore.setConsent(c, enabled)
+                            if c == .health && enabled { StatusDataService.requestHealthPermissions() }
+                        }
+                    ))
+                    .font(.caption)
+                }
+                if AutoResponderStore.isConsented(.health) {
+                    Button("Review Health access") { StatusDataService.requestHealthPermissions() }
+                }
+            } header: {
+                Text("Agent may access")
+            } footer: {
+                Text("Controls which data/actions designated assistant chats can request")
+            }
+
+            Section {
+                let node = OpenClawNodeService.shared
+                NavigationLink("Gateway setup") { WatchGatewaySetup() }
+                if !node.gatewayURL.isEmpty || !node.remoteURL.isEmpty {
+                    Button("Re-pair voice access") { node.resetVoiceAccess() }
+                }
+                Text("Node: \(node.status.rawValue)").font(.caption)
+                if !node.lastEvent.isEmpty {
+                    Text(node.lastEvent).font(.caption2).foregroundStyle(.secondary)
+                }
+                Button(node.status == .connected || node.status == .connecting || node.status == .pending ? "Disconnect" : "Connect Node") {
+                    if node.status == .idle || node.status == .error { node.start() } else { node.stop() }
+                }
+                .font(.caption)
+
+                // Standalone setup: discover the gateway on Wi-Fi
+                let discovery = NodeDiscoveryService.shared
+                Button {
+                    discovery.isBrowsing ? discovery.stop() : discovery.start()
+                } label: {
+                    Text(discovery.isBrowsing ? "Searching…" : "Find on network").font(.caption)
+                }
+                ForEach(discovery.gateways) { gw in
+                    Button {
+                        node.useDiscovered(endpoint: gw.endpoint, tls: gw.tls, url: gw.url)
+                        discovery.stop()
+                    } label: {
+                        Text(gw.name).font(.caption2)
+                    }
+                }
+
+                TextField("Device name", text: $deviceName)
+                    .font(.caption2)
+                    .onChange(of: deviceName) { _, v in node.displayName = v }
+
+                Button("Reset Setup", role: .destructive) { showResetConfirm = true }
+                    .font(.caption)
+                    .confirmationDialog("Reset OpenClaw setup?", isPresented: $showResetConfirm, titleVisibility: .visible) {
+                        Button("Reset everything", role: .destructive) {
+                            node.resetSetup()
+                            deviceName = node.displayName
+                            voiceAgentId = ""
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    }
+            } header: {
+                Text("OpenClaw node")
+            } footer: {
+                Text("Enter a setup code or address, or find your gateway on Wi-Fi. The node reconnects when you open the app.")
+            }
+
+            Section {
+                let voice = LiveVoiceService.shared
+                let node = OpenClawNodeService.shared
+                Text("Voice: \(voice.state.rawValue)").font(.caption)
+                Picker("Voice service", selection: Binding(get: { voice.backend }, set: { voice.backend = $0 })) {
+                    ForEach(LiveVoiceService.Backend.allCases) { backend in Text(backend.label).tag(backend) }
+                }
+                .disabled(voice.state == .live || voice.state == .connecting)
+                if voice.backend == .openClaw {
+                    Picker("Model", selection: Binding(get: { voice.talkModel }, set: { voice.talkModel = $0 })) {
+                        ForEach(LiveVoiceService.TalkModel.allCases) { model in Text(model.label).tag(model) }
+                    }
+                    .disabled(voice.state == .live || voice.state == .connecting)
+                }
+                if let error = voice.lastError {
+                    Text(error).font(.caption2).foregroundStyle(.red)
+                }
+                if let notice = voice.notice {
+                    Text(notice).font(.caption2).foregroundStyle(.orange)
+                }
+
+                // Agent picker — fed by the gateway roster (node connected)
+                if !node.agents.isEmpty {
+                    Picker("Agent", selection: $voiceAgentId) {
+                        ForEach(node.agents) { agent in
+                            Text(agent.name).tag(agent.id)
+                        }
+                    }
+                    .font(.caption)
+                    .onChange(of: voiceAgentId) { _, id in voice.defaultAgentId = id }
+                } else if !voice.defaultAgentId.isEmpty {
+                    Text("Agent: \(voice.defaultAgentId)").font(.caption2).foregroundStyle(.secondary)
+                }
+
+                Button(voice.state == .live || voice.state == .connecting ? "End" : "Talk to Agent") {
+                    if voice.state == .live || voice.state == .connecting { voice.stop() }
+                    else { voice.start(agentId: voiceAgentId.isEmpty ? nil : voiceAgentId) }
+                }
+                .font(.caption)
+                if !voice.assistantTranscript.isEmpty {
+                    Text(voice.assistantTranscript).font(.caption2).lineLimit(8)
+                }
+            } header: {
+                Text("Live voice")
+            } footer: {
+                Text("Voice settings sync with iPhone. OpenClaw Talk uses the Gateway connection; Custom uses your saved voice server. Keep the app open while connecting.")
+            }
+
+            Section("Recent agent activity") {
+                let log = AutoResponderStore.auditLog()
+                if log.isEmpty {
+                    Text("No activity yet").font(.caption2).foregroundStyle(.secondary)
+                } else {
+                    ForEach(log.prefix(20), id: \.self) { entry in
+                        Text(entry).font(.system(.caption2, design: .monospaced))
+                    }
+                    Button("Clear Log", role: .destructive) {
+                        AutoResponderStore.clearAudit()
+                    }
+                }
+            }
+        }
+        .navigationTitle("Agent Access")
+    }
+}
+
+/// Keep edits local until Apply so dictation cannot send a partial URL to iCloud.
+private struct WatchGatewaySetup: View {
+    @Environment(\.dismiss) private var dismiss
+    private let node = OpenClawNodeService.shared
+    @State private var code = ""
+    @State private var primary = OpenClawNodeService.shared.gatewayURL
+    @State private var remote = OpenClawNodeService.shared.remoteURL
+    @State private var token = OpenClawNodeService.shared.token
+    @State private var clientID = CloudflareAccess.clientId
+    @State private var clientSecret = CloudflareAccess.clientSecret
+    @State private var error: String?
+    @State private var confirm = false
+
+    var body: some View {
+        List {
+            Section {
+                SecureField("Setup code", text: $code)
+                Button("Pair with code") {
+                    guard node.applySetupCode(code) else {
+                        error = "Use a fresh OpenClaw setup code with a gateway address and bootstrap token."
+                        return
+                    }
+                    dismiss()
+                }.disabled(code.isEmpty)
+            } footer: {
+                Text("Approve this watch on the gateway. Talk may also require a gateway token.")
+            }
+
+            Section("Manual setup") {
+                TextField("Gateway URL", text: $primary)
+                SecureField("Gateway token", text: $token)
+                TextField("Remote wss:// URL", text: $remote)
+            }
+            Section("Cloudflare Access (optional)") {
+                TextField("Client ID", text: $clientID)
+                SecureField("Client secret", text: $clientSecret)
+            }
+            Section {
+                Button("Save and connect") {
+                    if primary != node.gatewayURL || remote != node.remoteURL {
+                        confirm = true
+                    } else {
+                        save()
+                    }
+                }
+                .confirmationDialog("Use these addresses and credentials? Only connect to a gateway you trust.",
+                                    isPresented: $confirm, titleVisibility: .visible) {
+                    Button("Connect") { save() }
+                }
+            } footer: {
+                Text("Use wss:// for remote access. Local networks also support ws://. Settings sync through iCloud.")
+            }
+        }
+        .navigationTitle("Gateway")
+        .alert("Gateway setup", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") { error = nil }
+        } message: { Text(error ?? "") }
+    }
+
+    private func save() {
+        let local = primary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tunnel = remote.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secret = clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !local.isEmpty || !tunnel.isEmpty,
+              local.isEmpty || OpenClawNodeService.validGateway(local),
+              tunnel.isEmpty || OpenClawNodeService.validGateway(tunnel, remote: true) else {
+            error = "Enter a valid gateway or secure remote URL."
+            return
+        }
+        guard id.isEmpty == secret.isEmpty else {
+            error = "Provide both Cloudflare fields or leave both empty."
+            return
+        }
+        guard node.configureGateway(primary: local, remote: tunnel,
+                                    gatewayToken: token.trimmingCharacters(in: .whitespacesAndNewlines),
+                                    clientID: id, clientSecret: secret) else {
+            error = node.lastEvent
+            return
+        }
+        dismiss()
+    }
 }

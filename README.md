@@ -99,7 +99,9 @@ The phone (and the watch) register as first-class **OpenClaw nodes**, so the age
 
 Node commands: `battery.get` `location.get` `health.snapshot` `device.info` `heart.get` `steps.get` `sleep.get` `workout.get` `calendar.get` `weather.get` `system.notify` — plus **watch-only sensors relayed from the phone over WatchConnectivity**: `watch.heart` `watch.temp` `watch.o2` `watch.rings` `watch.health`.
 
-Configure the gateway URL + token in **Agent settings** on the phone; it syncs to the watch via iCloud. Pair the device once (`openclaw nodes approve`) — the identity travels, so it stays paired from any network.
+On the watch, tap the waveform on the Telegram login screen or **Talk to Agent** on the home screen. Open **Agent settings → Gateway setup**. Enter a fresh setup code or supply the gateway address and token. Use `wss://` for remote access. A private LAN address can use `ws://`. For a tunnel alone, leave the local field empty. Enter both Cloudflare Access fields if the tunnel requires them.
+
+Approve the watch separately on the gateway. Talk may require its own operator approval and a gateway token. Addresses and shared credentials sync through iCloud. Device grants stay local. A new pairing replaces the active connection. Opening the app resumes an enabled node, and **Disconnect** turns off automatic connection.
 
 ### 3. Live voice
 
@@ -115,7 +117,7 @@ Both devices use Gateway relay over WebSocket, including through Cloudflare. Thi
 
 ### Trust & consent (applies to all of the above)
 
-- **Per-category consent** — grant the agent Health / Location / Calendar / Media / Actions independently.
+- **Per-category consent** — grant the agent Health / Location / Calendar / Media / Actions independently. Enable Health in Agent settings on each device to request Health access. Existing saved choices are preserved.
 - **Command token** — an optional shared secret; commands must be sent as `#<token> <cmd>` or they're ignored.
 - **Rate limiting** and a reviewable **audit log** of every agent query.
 - **Interactive buttons** — inline keyboards on agent messages route taps back (callback / URL).

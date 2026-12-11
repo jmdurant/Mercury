@@ -10,6 +10,7 @@ import WidgetKit
 
 @main
 struct MercuryApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isLuminanceReduced) var isLuminanceReduced
     @WKApplicationDelegateAdaptor var appDelegate: AppDelegate
     private let unreadCountBridge = UnreadCountBridge()
@@ -36,15 +37,20 @@ struct MercuryApp: App {
             }
 
         }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active && !isLuminanceReduced {
+                OpenClawNodeService.shared.resumeIfEnabled()
+            } else if phase == .background {
+                OpenClawNodeService.shared.stop(disableAutoConnect: false)
+            }
+        }
         .onChange(of: isLuminanceReduced) {
             if isLuminanceReduced {
                 LoginViewModel.setOfflineStatus()
-                OpenClawNodeService.shared.stop(disableAutoConnect: false)   // resume when foregrounded
-            } else {
+                OpenClawNodeService.shared.stop(disableAutoConnect: false)
+            } else if scenePhase == .active {
                 LoginViewModel.setOnlineStatus()
-                if OpenClawNodeService.shared.isAutoConnect {
-                    OpenClawNodeService.shared.start()
-                }
+                OpenClawNodeService.shared.resumeIfEnabled()
             }
         }
         .backgroundTask(.appRefresh("mercury.sync")) {

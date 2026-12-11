@@ -7,6 +7,7 @@ struct AgentRegression {
         // domain is separate from the app and is removed when the test finishes.
         defer { UserDefaults.standard.removePersistentDomain(forName: ProcessInfo.processInfo.processName) }
         await testConsent()
+        testGatewayReplacement()
         await testNode()
         testVoice()
         testTalk()
@@ -15,6 +16,12 @@ struct AgentRegression {
     }
 
     @MainActor static func testConsent() async {
+        UserDefaults.standard.removeObject(forKey: "agentConsent")
+        check(!AutoResponderStore.isConsented(.health), "Health requires opt-in")
+        AutoResponderStore.setConsent(.calendar, false)
+        check(!AutoResponderStore.isConsented(.health), "Another toggle cannot grant Health")
+        AutoResponderStore.setConsent(.health, true)
+        check(AutoResponderStore.isConsented(.health), "Health opt-in should persist")
         consent(false)
         for command in ["#hr", "#heart", "#heartrate", "#workout", "#activity", "#oxygen", "#breathing", "#dist", "#noise", "#status", "#full", "#dump"] {
             check(AutoResponderStore.consentDenial(for: command) != nil, "Denied command escaped: \(command)")
@@ -75,6 +82,49 @@ struct AgentRegression {
         check(KeychainService.loadString(forKey: "agentToken") == "LEGACY_CMD_TOKEN", "Migrated command token must live in Keychain")
         AutoResponderStore.token = nil
         check(KeychainService.loadString(forKey: "agentToken") == nil, "Clearing token must remove it from Keychain")
+    }
+
+    @MainActor static func testGatewayReplacement() {
+        let node = OpenClawNodeService()
+        node.resetSetup()
+        defer { node.resetSetup() }
+        node.remoteURL = "wss://first.test"
+        node.isAutoConnect = true
+        node.resumeIfEnabled()
+        let old = WSClient.instances.last!
+        node.resumeIfEnabled()
+        check(WSClient.instances.last === old, "Duplicate active events must share a connection")
+        hello(old)
+        node.deviceToken = "old"
+        node.token = "old-master"
+        check(!node.applyPairing(url: "ws://public.test", bootstrapToken: "bad"), "Reject public cleartext")
+        check(!node.applySetupCode("invalid") && !old.closed, "Invalid input must preserve the connection")
+        let code = Data(#"{"url":"wss://next.test","bootstrapToken":"fresh"}"#.utf8).base64EncodedString()
+        check(node.applySetupCode(code), "Valid setup code should connect")
+        let next = WSClient.instances.last!
+        check(next !== old && old.closed, "Pairing must replace an active connection")
+        check(node.deviceToken.isEmpty && node.token.isEmpty && node.remoteURL.isEmpty, "Old credentials and route must not follow")
+        check(node.bootstrapToken == "fresh" && node.gatewayURL == "wss://next.test", "Use new bootstrap")
+        hello(old)
+        check(node.status == .connecting, "Late frames from the old gateway must be ignored")
+        node.stop(disableAutoConnect: false)
+        node.resumeIfEnabled()
+        check(WSClient.instances.last !== next, "Resume after background")
+        node.stop()
+        node.resumeIfEnabled()
+        check(node.status == .idle, "Explicit disconnect must survive foregrounding")
+        check(!node.configureGateway(primary: "", remote: "ws://public.test", gatewayToken: "",
+                                     clientID: "", clientSecret: ""), "Require TLS for tunnel")
+        check(node.configureGateway(primary: "ws://192.168.1.2", remote: "wss://next.test",
+                                    gatewayToken: "new", clientID: "id", clientSecret: "secret"), "Manual setup")
+        check(node.connectedViaRemote && node.token == "new", "Use tunnel when LAN discovery fails")
+        node.deviceToken = "approved"
+        check(node.configureGateway(primary: node.gatewayURL, remote: node.remoteURL,
+                                    gatewayToken: "talk", clientID: "id", clientSecret: "secret"), "Add Talk access")
+        check(node.deviceToken == "approved", "Adding a Talk token must keep node approval")
+        check(node.applyPairing(url: "wss://next.test", bootstrapToken: "replacement"), "Pair via saved tunnel")
+        check(node.gatewayURL == "ws://192.168.1.2", "Pairing through a known tunnel must retain LAN access")
+        print("PASS: standalone setup, pairing replacement, cold launch and resume")
     }
 
     @MainActor static func testNode() async {

@@ -57,8 +57,8 @@ struct LoggerService {
 
 enum CloudflareAccess {
     static let isConfigured = false
-    static let clientId = ""
-    static let clientSecret = ""
+    static var clientId = ""
+    static var clientSecret = ""
 }
 
 final class NodeDiscoveryService {
