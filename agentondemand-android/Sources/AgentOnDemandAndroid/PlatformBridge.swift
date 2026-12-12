@@ -127,14 +127,16 @@ enum PlatformAudio {
         inputRate: Int,
         outputRate: Int,
         onCaptured: @escaping (String, Double) -> Void,
-        onPlaybackDone: @escaping (Int) -> Void
+        onPlaybackDone: @escaping (Int) -> Void,
+        onInterrupted: @escaping (String) -> Void
     ) -> String {
         #if os(Android)
         return AndroidPlatform.shared.startVoiceAudio(
             inputRate: inputRate,
             outputRate: outputRate,
             onCaptured: onCaptured,
-            onPlaybackDone: onPlaybackDone
+            onPlaybackDone: onPlaybackDone,
+            onInterrupted: onInterrupted
         )
         #else
         return ""

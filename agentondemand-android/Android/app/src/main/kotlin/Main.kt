@@ -49,7 +49,9 @@ open class AndroidAppMain: Application {
 }
 
 /// AndroidAppMain is initial `androidx.appcompat.app.AppCompatActivity`, and must match `activity android:name` in the AndroidMainfest.xml file.
-open class MainActivity: AppCompatActivity {
+open class MainActivity: AppCompatActivity, HealthAccessHost {
+    private lateinit var healthAccess: HealthAccess
+    override fun reviewHealthAccess() = healthAccess.show()
     constructor() {
     }
 
@@ -57,6 +59,7 @@ open class MainActivity: AppCompatActivity {
         super.onCreate(savedInstanceState)
         logger.info("starting activity")
         UIApplication.launch(this)
+        healthAccess = HealthAccess(this)
         AndroidDeviceBridge.attachActivity(this)
         enableEdgeToEdge()
 

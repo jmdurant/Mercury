@@ -35,9 +35,11 @@ if [[ ! -x "$gradle_cmd" ]]; then
 fi
 
 if [[ "$mode" == release ]]; then
-    "$gradle_cmd" -p "$repo/agentondemand-android/Android" :app:assembleRelease --console=plain \
+    "$gradle_cmd" -p "$repo/agentondemand-android/Android" :app:assembleRelease :app:bundleRelease --console=plain \
         "-Dorg.gradle.jvmargs=$gradle_jvm_args" "$@"
     cp "$repo/agentondemand-android/.build/Android/app/outputs/apk/release/app-release.apk" "$output/AgentOnDemandAndroid-release.apk"
+    cp "$repo/agentondemand-android/.build/Android/app/outputs/bundle/release/app-release.aab" "$output/AgentOnDemandAndroid-release.aab"
+    echo "AAB: $output/AgentOnDemandAndroid-release.aab"
     echo "APK: $output/AgentOnDemandAndroid-release.apk"
 else
     "$gradle_cmd" -p "$repo/agentondemand-android/Android" :app:assembleDebug --console=plain \

@@ -36,14 +36,16 @@ public final class AndroidPlatform {
         inputRate: Int,
         outputRate: Int,
         onCaptured: @escaping (String, Double) -> Void,
-        onPlaybackDone: @escaping (Int) -> Void
+        onPlaybackDone: @escaping (Int) -> Void,
+        onInterrupted: @escaping (String) -> Void
     ) -> String {
         AndroidVoiceAudioHelper.start(
             ProcessInfo.processInfo.androidContext,
             inputRate,
             outputRate,
             onCaptured,
-            onPlaybackDone
+            onPlaybackDone,
+            onInterrupted
         )
     }
 
@@ -74,6 +76,8 @@ public final class AndroidPlatform {
     }
 
     // MARK: - Sensors, Discovery & Permissions
+
+    public func showHealthAccess() { AndroidDeviceBridge.showHealthAccess() }
 
     public func requestPermissions() {
         AndroidDeviceBridge.requestRuntimePermissions()

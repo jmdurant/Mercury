@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
@@ -25,6 +27,7 @@ object AndroidVoiceAudioHelper {
     private val running = AtomicBoolean(false)
     private val generation = AtomicInteger(0)
 
+    private var focus: Pair<AudioManager, AudioFocusRequest>? = null
     @Volatile private var recorder: AudioRecord? = null
     @Volatile private var aec: AcousticEchoCanceler? = null
     @Volatile private var ns: NoiseSuppressor? = null
@@ -43,7 +46,8 @@ object AndroidVoiceAudioHelper {
         inputSampleRate: Int,
         outputSampleRate: Int,
         onCaptured: (String, Double) -> Unit,
-        onPlaybackDone: (Int) -> Unit
+        onPlaybackDone: (Int) -> Unit,
+        onInterrupted: (String) -> Unit
     ): String {
         stop()
         if (!hasRecordPermission(context)) {
@@ -76,6 +80,7 @@ object AndroidVoiceAudioHelper {
                 rec.release()
                 return "Could not initialize Android microphone capture."
             }
+            recorder = rec
             if (AcousticEchoCanceler.isAvailable()) {
                 aec = AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
             }
@@ -99,24 +104,47 @@ object AndroidVoiceAudioHelper {
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             if (outTrack.state != AudioTrack.STATE_INITIALIZED) {
-                rec.release()
                 outTrack.release()
+                stop()
                 return "Could not initialize Android voice playback."
             }
 
-            recorder = rec
             track = outTrack
             val currentGen = generation.incrementAndGet()
+            fun interrupt(message: String) {
+                if (generation.get() != currentGen || !running.get()) return
+                stop()
+                onInterrupted(message)
+            }
+            val manager = context.getSystemService(AudioManager::class.java)
+                ?: error("Audio service unavailable")
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(attrs)
+                .setWillPauseWhenDucked(true)
+                .setOnAudioFocusChangeListener({ change ->
+                    if (change < 0) interrupt("Voice interrupted by another app. Tap Talk to reconnect.")
+                }, mainHandler)
+                .build()
+            if (manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                stop()
+                return "Audio is busy. Return to the app and tap Talk to retry."
+            }
+            focus = manager to request
             running.set(true)
             outTrack.play()
             rec.startRecording()
+            check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Microphone did not start." }
 
             // ~40ms PCM16 frame size (e.g. 1920 bytes at 24 kHz, 1280 bytes at 16 kHz)
             val chunkBytes = (inputSampleRate / 25) * 2
             val thread = Thread({
                 val buf = ByteArray(chunkBytes)
                 while (running.get() && generation.get() == currentGen) {
-                    val read = rec.read(buf, 0, buf.size)
+                    val read = try { rec.read(buf, 0, buf.size) } catch (_: RuntimeException) { -1 }
+                    if (read <= 0) {
+                        mainHandler.post { interrupt("Microphone stopped. Tap Talk to reconnect.") }
+                        break
+                    }
                     if (read > 1) {
                         val valid = read - (read % 2)
                         val rms = computeRms(buf, valid)
@@ -172,6 +200,8 @@ object AndroidVoiceAudioHelper {
     fun stop() {
         running.set(false)
         generation.incrementAndGet()
+        focus?.let { (manager, request) -> runCatching { manager.abandonAudioFocusRequest(request) } }
+        focus = null
         playbackDoneCallback = null
         runCatching { recorder?.stop() }
         runCatching { captureThread?.join(200) }

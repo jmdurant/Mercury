@@ -27,6 +27,8 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import java.lang.ref.WeakReference
 
+interface HealthAccessHost { fun reviewHealthAccess() }
+
 object AndroidDeviceBridge {
     private const val PREFS_NAME = "agentondemand_secure_prefs"
     private const val CHANNEL_ALERTS = "agent_alerts"
@@ -49,6 +51,10 @@ object AndroidDeviceBridge {
     fun requestRecordAudioPermission() {
         val act = activityRef?.get() ?: return
         ActivityCompat.requestPermissions(act, arrayOf(Manifest.permission.RECORD_AUDIO), 4101)
+    }
+
+    fun showHealthAccess() {
+        mainHandler.post { (activityRef?.get() as? HealthAccessHost)?.reviewHealthAccess() }
     }
 
     fun requestRuntimePermissions() {
@@ -190,11 +196,13 @@ object AndroidDeviceBridge {
 
     fun postNotification(context: Context, title: String, body: String, critical: Boolean): Boolean {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        if (!nm.areNotificationsEnabled()) return false
         val channelId = if (critical) "${CHANNEL_ALERTS}_high" else CHANNEL_ALERTS
         val importance = if (critical) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT
         if (nm.getNotificationChannel(channelId) == null) {
             nm.createNotificationChannel(NotificationChannel(channelId, "Agent Alerts", importance))
         }
+        if (nm.getNotificationChannel(channelId)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val notif = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(title.ifBlank { "AgentOnDemand" })
@@ -202,8 +210,10 @@ object AndroidDeviceBridge {
             .setPriority(if (critical) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .build()
-        nm.notify((System.currentTimeMillis() and 0x7FFFFFFF).toInt(), notif)
-        return true
+        return try {
+            nm.notify((System.currentTimeMillis() and 0x7FFFFFFF).toInt(), notif)
+            true
+        } catch (_: SecurityException) { false }
     }
 
     // MARK: - LAN Discovery (NsdManager for _openclaw-gw._tcp)

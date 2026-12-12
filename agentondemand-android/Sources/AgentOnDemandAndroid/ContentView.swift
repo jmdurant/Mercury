@@ -3,29 +3,31 @@ import AgentCore
 
 struct ContentView: View {
     @State var model = AppViewModel.shared
+    @State var selectedTab = "chats"
     @State var pasteCode = ""
     @State var showResetConfirm = false
 
     init() {}
 
     var body: some View {
-        TabView(selection: $model.selectedTab) {
+        TabView(selection: $selectedTab) {
             TelegramChatsTab()
+                .tag("chats")
                 .tabItem { Label("Chats", systemImage: "message.fill") }
-                .tag(0)
 
             voiceTab
+                .tag("voice")
                 .tabItem { Label("Voice", systemImage: "waveform") }
-                .tag(1)
 
             nodeTab
+                .tag("node")
                 .tabItem { Label("Node", systemImage: "network") }
-                .tag(2)
 
             settingsTab
+                .tag("settings")
                 .tabItem { Label("Settings", systemImage: "gearshape") }
-                .tag(3)
         }
+        .onChange(of: model.voiceTabRequest) { _, _ in selectedTab = "voice" }
     }
 
     // MARK: - Voice Tab
@@ -309,6 +311,12 @@ struct ContentView: View {
                     }
                 }
 
+                #if os(Android)
+                Section("Health Connect") {
+                    Button("Review health access") { AndroidPlatform.shared.showHealthAccess() }
+                    Text("Choose which records Android can share with this app. Agent consent is managed separately.").font(.caption)
+                }
+                #endif
                 Section("Android Permissions & Reset") {
                     Button("Grant Mic / Location / Calendar / Notifications") {
                         model.requestPermissions()

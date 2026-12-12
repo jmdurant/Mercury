@@ -107,7 +107,7 @@ final class AppViewModel {
     var telegramApiHashOverride: String { didSet { PlatformSecrets.save("tgApiHash", value: telegramApiHashOverride) } }
 
     // MARK: - Navigation & Tab Selection
-    var selectedTab: Int = 0
+    var voiceTabRequest = 0
 
     // MARK: - Telegram (TDLib) Runtime State
     var telegramAuthState: TelegramAuthState = .idle
@@ -495,7 +495,7 @@ final class AppViewModel {
             let slug = OpenClawVoiceRouting.defaultAgentId(fromTitle: chat.title)
             if !slug.isEmpty { defaultAgentId = slug }
         }
-        selectedTab = 1
+        voiceTabRequest += 1
         startVoice()
     }
 
@@ -584,7 +584,7 @@ final class AppViewModel {
             PlatformTelegram.sendText(chatId: message.chatId, text: "Rate limit reached, try again shortly")
             return
         }
-        recordAudit("tg: \(text)")
+        recordAudit("tg: " + String(text.prefix { !$0.isWhitespace }.prefix(40)))
         let required = AgentTrustPolicy.requiredConsents(for: text)
         if let denial = AgentTrustPolicy.consentDenial(requiring: required, isConsented: isConsented) {
             PlatformTelegram.sendText(chatId: message.chatId, text: denial)
@@ -631,12 +631,10 @@ final class AppViewModel {
             }
         } else if text.hasPrefix("#alert ") {
             let body = String(rawText.dropFirst(7)).trimmingCharacters(in: .whitespaces)
-            _ = PlatformSensors.postNotification(title: "Agent Alert", body: body, critical: true)
-            response = nil
+            response = PlatformSensors.postNotification(title: "Agent Alert", body: body, critical: true) ? nil : "Android notifications are disabled or unavailable."
         } else if text.hasPrefix("#notify ") {
             let body = String(rawText.dropFirst(8)).trimmingCharacters(in: .whitespaces)
-            _ = PlatformSensors.postNotification(title: "Agent", body: body, critical: false)
-            response = nil
+            response = PlatformSensors.postNotification(title: "Agent", body: body, critical: false) ? nil : "Android notifications are disabled or unavailable."
         } else if text == "#help" {
             response = """
             Available Android commands:
@@ -987,7 +985,9 @@ final class AppViewModel {
         case "system.notify":
             let text = params["text"] as? String ?? "Notification from your agent"
             let critical = params["critical"] as? Bool ?? false
-            _ = PlatformSensors.postNotification(title: "AgentOnDemand", body: text, critical: critical)
+            guard PlatformSensors.postNotification(title: "AgentOnDemand", body: text, critical: critical) else {
+                return ["error": "Android notifications are disabled or unavailable", "code": "NOTIFICATION_UNAVAILABLE"]
+            }
             return ["ok": true]
         default:
             return ["error": "unsupported command \(command)", "code": "UNSUPPORTED_COMMAND"]
@@ -1214,6 +1214,12 @@ final class AppViewModel {
                     },
                     onPlaybackDone: { [weak self] seq in
                         Task { @MainActor in self?.handlePlaybackDone(sequence: seq) }
+                    },
+                    onInterrupted: { [weak self, weak relay] message in
+                        Task { @MainActor in
+                            guard let self, let relay, self.voiceRelay === relay else { return }
+                            self.failVoice(message)
+                        }
                     }
                 )
                 if !err.isEmpty {
@@ -1316,6 +1322,12 @@ final class AppViewModel {
                     },
                     onPlaybackDone: { [weak self] seq in
                         Task { @MainActor in self?.handlePlaybackDone(sequence: seq) }
+                    },
+                    onInterrupted: { [weak self, weak client] message in
+                        Task { @MainActor in
+                            guard let self, let client, self.customVoiceWS === client else { return }
+                            self.failVoice(message)
+                        }
                     }
                 )
                 if !err.isEmpty { self.failVoice(err); return }
