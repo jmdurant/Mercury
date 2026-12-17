@@ -198,7 +198,7 @@ public final class OpenClawTalkRelay {
                 request.completion(.success(frame["payload"] as? [String: Any] ?? [:]))
             } else {
                 let error = frame["error"] as? [String: Any] ?? [:]
-                let raw = error["message"] as? String ?? "OpenClaw rejected the voice request."
+                let raw = OpenClawPairing.rejection(error).message
                 let message = String(raw.prefix(700))
                 request.completion(.failure(Failure(message: message)))
             }
@@ -211,14 +211,14 @@ public final class OpenClawTalkRelay {
             guard !challenged, let nonce = payload["nonce"] as? String, !nonce.isEmpty else { return }
             challenged = true
             guard let params = connectParameters(nonce) else {
-                fail("Add your Gateway token in Agent settings to authorize voice. Node pairing alone does not grant Talk access.")
+                fail("Pair with Talk access or add a gateway token in Gateway setup.")
                 return
             }
             request("connect", params) { [weak self] result in
                 guard let self, !self.closing else { return }
                 switch result {
                 case .failure(let error):
-                    self.fail("Voice access: \(error.message) Approve this device’s Talk access on the Gateway, then retry.")
+                    self.fail(error.message)
                 case .success(let hello):
                     self.authenticated = true
                     if let auth = hello["auth"] as? [String: Any],

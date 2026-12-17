@@ -151,6 +151,7 @@ enum StatusDataService {
     compile_swift([
         ROOT / "Packages/AgentCore/Sources/AgentCore/AgentTrustPolicy.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawProtocol.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawChat.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawTalkRelay.swift",
         HERE / "Fixtures.swift", HERE / "Cases.swift", HERE / "TalkCases.swift", *generated,
     ], executable)
@@ -283,6 +284,7 @@ dispatchMain()
 """)
     executable = tmp / "TalkWireRegression"
     compile_swift([
+        ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawProtocol.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/WebSocketTransport.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/WSClient.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawTalkRelay.swift",

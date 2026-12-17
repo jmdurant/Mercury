@@ -22,7 +22,6 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 
         UNUserNotificationCenter.current().delegate = self
         NotificationService.registerCategories()
-        NotificationService.requestAuthorization()
 
         // Background refresh
         BackgroundSyncService.registerBackgroundTask()

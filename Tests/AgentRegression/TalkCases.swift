@@ -59,7 +59,7 @@ extension AgentRegression {
         node.saveVoiceToken("VOICE_TEST_ONLY", gatewayIdentity: node.voiceGatewayIdentity)
         check(node.voiceCredential()?.field == "deviceToken", "Approved Talk credential is reused")
         node.gatewayURL = "wss://another.test"
-        check(node.voiceCredential()?.value == "MASTER_TEST_ONLY", "Talk token must not follow a changed Gateway")
+        check(node.voiceCredential() == nil && node.deviceToken.isEmpty, "No token should follow a changed gateway")
         node.token = ""
         check(node.voiceCredential() == nil, "Node pairing does not grant voice access")
         node.token = "MASTER_TEST_ONLY"

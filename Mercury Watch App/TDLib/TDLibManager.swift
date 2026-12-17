@@ -99,7 +99,9 @@ final class TDLibManager {
         
         if state != .authorizationStateWaitTdlibParameters {
             DispatchQueue.main.async {
-                AppState.shared.isAuthenticated = state == .authorizationStateReady
+                let ready = state == .authorizationStateReady
+                if ready, AppState.shared.isAuthenticated != true { NotificationService.requestAuthorization() }
+                AppState.shared.isAuthenticated = ready
             }
         }
         

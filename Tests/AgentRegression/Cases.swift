@@ -8,6 +8,7 @@ struct AgentRegression {
         defer { UserDefaults.standard.removePersistentDomain(forName: ProcessInfo.processInfo.processName) }
         await testConsent()
         testGatewayReplacement()
+        testGatewayHandoff()
         await testNode()
         testVoice()
         testTalk()
@@ -124,13 +125,69 @@ struct AgentRegression {
         check(node.deviceToken == "approved", "Adding a Talk token must keep node approval")
         check(node.applyPairing(url: "wss://next.test", bootstrapToken: "replacement"), "Pair via saved tunnel")
         check(node.gatewayURL == "ws://192.168.1.2", "Pairing through a known tunnel must retain LAN access")
+        TestKeyValueStore.default.set("wss://another-device.test", forKey: "ocGatewayURL")
+        check(node.gatewayURL == "ws://192.168.1.2", "iCloud must not redirect a configured Watch")
+        KeychainService.saveString(#"{"gateway":"wss://another-device.test|","secret":"other"}"#,
+                                   forKey: "ocGatewayToken", synchronizable: true)
+        check(node.token == "talk", "A different phone gateway must not remove the Watch's local credential")
+        node.gatewayURL = "wss://other.test"
+        check(node.token.isEmpty && node.bootstrapToken.isEmpty, "Prior secrets must not follow a changed route")
         print("PASS: standalone setup, pairing replacement, cold launch and resume")
+    }
+
+    @MainActor static func testGatewayHandoff() {
+        let node = OpenClawNodeService()
+        node.resetSetup()
+        defer { node.resetSetup() }
+        check(node.applyPairing(url: "wss://watch.test", bootstrapToken: "setup"), "Standalone pairing")
+        let first = WSClient.instances.last!
+        let challenge: [String: Any] = ["type": "event", "event": "connect.challenge", "payload": ["nonce": "test"]]
+        first.frame(challenge)
+        let nodeParams = first.sent.last!["params"] as! [String: Any]
+        check((nodeParams["auth"] as? [String: String])?["bootstrapToken"] == "setup", "Use setup grant")
+        first.frame(["type": "res", "id": "connect", "ok": true, "payload": [
+            "auth": ["deviceToken": "node-only", "role": "node",
+                     "deviceTokens": [["role": "operator", "deviceToken": "chat-access",
+                                       "scopes": ["operator.read", "operator.write"]]]]
+        ]])
+        check(node.deviceToken == "node-only" && node.bootstrapToken.isEmpty, "Keep node role separate")
+        check(node.voiceCredential()?.value == "chat-access", "Use scoped operator handoff for Talk")
+        let roster = WSClient.instances.last!
+        check(roster !== first, "Request roster after device approval")
+        roster.frame(challenge)
+        let read = roster.sent.last!["params"] as! [String: Any]
+        check((read["auth"] as? [String: String])?["deviceToken"] == "chat-access", "Read with operator grant")
+        hello(roster)
+        roster.frame(["type": "res", "id": "agents.list", "ok": true, "payload": [
+            "defaultId": "test", "agents": [["id": "test", "name": "Test Agent"]]
+        ]])
+        check(node.agents.first?.name == "Test Agent", "Discover agents without a shared secret")
+        node.openChat(agentID: "test")
+        let chat = WSClient.instances.last!
+        chat.frame(challenge)
+        let params = chat.sent.last!["params"] as! [String: Any]
+        check(params["scopes"] as? [String] == ["operator.read", "operator.write"], "Chat requests bounded access")
+        check((params["auth"] as? [String: String])?["deviceToken"] == "chat-access", "Chat uses operator grant")
+        hello(chat)
+        check(chat.sent.last?["method"] as? String == "chat.history", "Open text chat without Telegram")
+        node.stop(disableAutoConnect: false)
+        check(chat.closed, "Close chat when Watch sleeps")
+        node.resumeIfEnabled()
+        check(node.voiceCredential()?.value == "chat-access", "Keep handoff on resume")
+        check(node.applyPairing(url: "wss://different.test", bootstrapToken: "fresh"), "Replace pairing")
+        check(node.voiceCredential() == nil && node.agents.isEmpty, "Never carry prior operator access across gateways")
+        let next = WSClient.instances.last!
+        next.frame(challenge)
+        next.frame(["type": "res", "id": "connect", "ok": false, "error": [
+            "code": "NOT_PAIRED", "details": ["code": "PAIRING_REQUIRED", "requestId": "full-request-id"]]])
+        check(node.status == .pending && node.lastEvent.contains("devices approve full-request-id"), "Use full device approval command")
+        print("PASS: gateway-only setup, scoped roster, chat, Talk, resume and approval")
     }
 
     @MainActor static func testNode() async {
         consent(true)
         let node = OpenClawNodeService()
-        node.gatewayURL = "ws://gateway.test:18789"
+        node.gatewayURL = "wss://gateway.test:18789"
         node.remoteURL = ""
         node.token = ""
         node.start()

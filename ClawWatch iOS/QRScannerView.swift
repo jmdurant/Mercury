@@ -26,34 +26,61 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
     var onCode: ((String) -> Void)?
     private let session = AVCaptureSession()
     private var handled = false
+    private var preview: AVCaptureVideoPreviewLayer?
+    private let captureQueue = DispatchQueue(label: "gateway.scanner")
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        Task { [weak self] in
+            let allowed = await AVCaptureDevice.requestAccess(for: .video)
+            guard let self, !self.handled else { return }
+            if allowed { self.configureCamera() }
+            else { self.showUnavailable() }
+        }
+    }
+
+    private func showUnavailable() {
+        let label = UILabel()
+        label.textColor = .white
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.text = "Camera unavailable. Allow camera access in Settings or enter a setup code in Gateway setup."
+        label.frame = view.bounds.insetBy(dx: 26, dy: 26)
+        label.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(label)
+    }
+
+    private func configureCamera() {
         guard let device = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device),
-              session.canAddInput(input) else { return }
+              session.canAddInput(input) else { showUnavailable(); return }
         session.addInput(input)
 
         let output = AVCaptureMetadataOutput()
-        guard session.canAddOutput(output) else { return }
+        guard session.canAddOutput(output) else { showUnavailable(); return }
         session.addOutput(output)
         output.setMetadataObjectsDelegate(self, queue: .main)
         output.metadataObjectTypes = [.qr]
 
         let preview = AVCaptureVideoPreviewLayer(session: session)
+        self.preview = preview
         preview.frame = view.layer.bounds
         preview.videoGravity = .resizeAspectFill
         view.layer.addSublayer(preview)
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.session.startRunning()
-        }
+        captureQueue.async { [session] in session.startRunning() }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        preview?.frame = view.bounds
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if session.isRunning { session.stopRunning() }
+        handled = true
+        captureQueue.async { [session] in session.stopRunning() }
     }
 
     func metadataOutput(_ output: AVCaptureMetadataOutput,
@@ -63,8 +90,6 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
               let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
               let value = obj.stringValue else { return }
         handled = true
-        session.stopRunning()
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
         onCode?(value)
     }
 }

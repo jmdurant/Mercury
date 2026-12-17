@@ -63,7 +63,7 @@ enum CloudflareAccess {
 
 final class NodeDiscoveryService {
     static let shared = NodeDiscoveryService()
-    func resolveEndpoint(forHost host: String, completion: @escaping (NWEndpoint?, Bool) -> Void) {
+    func resolveEndpoint(for url: URL, completion: @escaping (NWEndpoint?, Bool) -> Void) {
         completion(nil, false)
     }
 }

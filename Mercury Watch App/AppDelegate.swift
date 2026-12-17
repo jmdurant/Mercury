@@ -21,7 +21,6 @@ class AppDelegate: NSObject, WKApplicationDelegate {
         // Notifications
         UNUserNotificationCenter.current().delegate = self
         NotificationService.registerCategories()
-        NotificationService.requestAuthorization()
 
         // Background refresh
         BackgroundSyncService.scheduleNextRefresh()

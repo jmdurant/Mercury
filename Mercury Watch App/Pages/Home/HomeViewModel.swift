@@ -15,11 +15,12 @@ class HomeViewModel: TDLibViewModel {
     
     var userCellModel: UserCellModel?
     
-    override init() {
-        super.init()
-        self.navigationPath.append(ChatFolder.main)
+    override func authorizationStateUpdate(state: AuthorizationState) {
+        if case .authorizationStateReady = state {
+            DispatchQueue.main.async { self.getUserCellModel() }
+        }
     }
-    
+
     override func updateHandler(update: Update) {
         DispatchQueue.main.async {
             switch update {
@@ -33,7 +34,7 @@ class HomeViewModel: TDLibViewModel {
     
     override func connectionStateUpdate(state: ConnectionState) {
         DispatchQueue.main.async {
-            if case .connectionStateReady = state {
+            if case .connectionStateReady = state, AppState.shared.isAuthenticated == true {
                 self.getUserCellModel()
             }
         }

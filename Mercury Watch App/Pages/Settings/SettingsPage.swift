@@ -309,6 +309,7 @@ struct WatchAgentSettings: View {
                     ))
                     .font(.caption)
                 }
+                Button("Enable notifications") { NotificationService.requestAuthorization() }
                 if AutoResponderStore.isConsented(.health) {
                     Button("Review Health access") { StatusDataService.requestHealthPermissions() }
                 }
@@ -320,35 +321,11 @@ struct WatchAgentSettings: View {
 
             Section {
                 let node = OpenClawNodeService.shared
-                NavigationLink("Gateway setup") { WatchGatewaySetup() }
-                if !node.gatewayURL.isEmpty || !node.remoteURL.isEmpty {
+                NavigationLink("Gateway setup") { GatewaySetup() }
+                if node.hasGateway {
+                    GatewayStatus()
                     Button("Re-pair voice access") { node.resetVoiceAccess() }
                 }
-                Text("Node: \(node.status.rawValue)").font(.caption)
-                if !node.lastEvent.isEmpty {
-                    Text(node.lastEvent).font(.caption2).foregroundStyle(.secondary)
-                }
-                Button(node.status == .connected || node.status == .connecting || node.status == .pending ? "Disconnect" : "Connect Node") {
-                    if node.status == .idle || node.status == .error { node.start() } else { node.stop() }
-                }
-                .font(.caption)
-
-                // Standalone setup: discover the gateway on Wi-Fi
-                let discovery = NodeDiscoveryService.shared
-                Button {
-                    discovery.isBrowsing ? discovery.stop() : discovery.start()
-                } label: {
-                    Text(discovery.isBrowsing ? "Searching…" : "Find on network").font(.caption)
-                }
-                ForEach(discovery.gateways) { gw in
-                    Button {
-                        node.useDiscovered(endpoint: gw.endpoint, tls: gw.tls, url: gw.url)
-                        discovery.stop()
-                    } label: {
-                        Text(gw.name).font(.caption2)
-                    }
-                }
-
                 TextField("Device name", text: $deviceName)
                     .font(.caption2)
                     .onChange(of: deviceName) { _, v in node.displayName = v }
@@ -432,89 +409,5 @@ struct WatchAgentSettings: View {
             }
         }
         .navigationTitle("Agent Access")
-    }
-}
-
-/// Keep edits local until Apply so dictation cannot send a partial URL to iCloud.
-private struct WatchGatewaySetup: View {
-    @Environment(\.dismiss) private var dismiss
-    private let node = OpenClawNodeService.shared
-    @State private var code = ""
-    @State private var primary = OpenClawNodeService.shared.gatewayURL
-    @State private var remote = OpenClawNodeService.shared.remoteURL
-    @State private var token = OpenClawNodeService.shared.token
-    @State private var clientID = CloudflareAccess.clientId
-    @State private var clientSecret = CloudflareAccess.clientSecret
-    @State private var error: String?
-    @State private var confirm = false
-
-    var body: some View {
-        List {
-            Section {
-                SecureField("Setup code", text: $code)
-                Button("Pair with code") {
-                    guard node.applySetupCode(code) else {
-                        error = "Use a fresh OpenClaw setup code with a gateway address and bootstrap token."
-                        return
-                    }
-                    dismiss()
-                }.disabled(code.isEmpty)
-            } footer: {
-                Text("Approve this watch on the gateway. Talk may also require a gateway token.")
-            }
-
-            Section("Manual setup") {
-                TextField("Gateway URL", text: $primary)
-                SecureField("Gateway token", text: $token)
-                TextField("Remote wss:// URL", text: $remote)
-            }
-            Section("Cloudflare Access (optional)") {
-                TextField("Client ID", text: $clientID)
-                SecureField("Client secret", text: $clientSecret)
-            }
-            Section {
-                Button("Save and connect") {
-                    if primary != node.gatewayURL || remote != node.remoteURL {
-                        confirm = true
-                    } else {
-                        save()
-                    }
-                }
-                .confirmationDialog("Use these addresses and credentials? Only connect to a gateway you trust.",
-                                    isPresented: $confirm, titleVisibility: .visible) {
-                    Button("Connect") { save() }
-                }
-            } footer: {
-                Text("Use wss:// for remote access. Local networks also support ws://. Settings sync through iCloud.")
-            }
-        }
-        .navigationTitle("Gateway")
-        .alert("Gateway setup", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("OK") { error = nil }
-        } message: { Text(error ?? "") }
-    }
-
-    private func save() {
-        let local = primary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tunnel = remote.trimmingCharacters(in: .whitespacesAndNewlines)
-        let id = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let secret = clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !local.isEmpty || !tunnel.isEmpty,
-              local.isEmpty || OpenClawNodeService.validGateway(local),
-              tunnel.isEmpty || OpenClawNodeService.validGateway(tunnel, remote: true) else {
-            error = "Enter a valid gateway or secure remote URL."
-            return
-        }
-        guard id.isEmpty == secret.isEmpty else {
-            error = "Provide both Cloudflare fields or leave both empty."
-            return
-        }
-        guard node.configureGateway(primary: local, remote: tunnel,
-                                    gatewayToken: token.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    clientID: id, clientSecret: secret) else {
-            error = node.lastEvent
-            return
-        }
-        dismiss()
     }
 }

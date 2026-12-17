@@ -21,8 +21,10 @@ public enum OpenClawSetupCode {
         while b64.count % 4 != 0 { b64 += "=" }
         guard let data = Data(base64Encoded: b64),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let url = obj["url"] as? String, url.hasPrefix("ws") else { return nil }
-        return (url, (obj["bootstrapToken"] as? String) ?? "")
+              let url = obj["url"] as? String, OpenClawNetworkPolicy.gatewayURL(url) != nil,
+              let token = obj["bootstrapToken"] as? String,
+              !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return (url, token)
     }
 }
 
@@ -31,13 +33,22 @@ public enum OpenClawNetworkPolicy {
     /// where Bonjour discovery can establish whether we are at home.
     public static func isPrivateLANHost(_ host: String) -> Bool {
         if host.hasSuffix(".local") { return true }
-        let parts = host.split(separator: ".")
-        guard parts.count == 4, parts.allSatisfy({ Int($0) != nil }),
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts.allSatisfy({ UInt8($0).map { String($0) } == String($0) }),
               let a = Int(parts[0]), let b = Int(parts[1]) else { return false }
         if a == 10 { return true }
         if a == 192 && b == 168 { return true }
         if a == 172 && (16...31).contains(b) { return true }
         return false
+    }
+
+    public static func gatewayURL(_ raw: String, remote: Bool = false) -> URL? {
+        guard !raw.contains(where: { $0.isWhitespace }),
+              let url = validWebSocketURL(raw), let host = url.host,
+              url.user == nil, url.password == nil, url.fragment == nil else { return nil }
+        if url.scheme == "wss" { return url }
+        guard !remote, isPrivateLANHost(host) || host == "localhost" || host == "127.0.0.1" else { return nil }
+        return url
     }
 
     /// Validates a ws:// or wss:// gateway URL with a legal port range.
@@ -133,5 +144,61 @@ public enum OpenClawSigning {
             "v3", deviceId, clientId, mode, role, scopes.joined(separator: ","),
             String(signedAtMs), credential, nonce, platform, deviceFamily,
         ].joined(separator: "|")
+    }
+}
+
+/// Additional operator access returned by the gateway during mobile bootstrap.
+/// Kept separately from the node grant, which must never be used as an operator.
+public struct OpenClawOperatorGrant: Codable {
+    public let gateway: String
+    public let token: String
+    public let scopes: [String]
+
+    public static func handoff(auth: [String: Any]?, gateway: String,
+                               bootstrap: Bool, url: URL?) -> Self? {
+        guard bootstrap, let url, OpenClawNetworkPolicy.gatewayURL(url.absoluteString) != nil,
+              auth?["role"] as? String == "node",
+              let grants = auth?["deviceTokens"] as? [[String: Any]] else { return nil }
+        for grant in grants where grant["role"] as? String == "operator" {
+            guard let token = grant["deviceToken"] as? String, !token.isEmpty,
+                  let scopes = grant["scopes"] as? [String], !scopes.isEmpty else { continue }
+            return Self(gateway: gateway, token: token, scopes: scopes)
+        }
+        return nil
+    }
+
+    public func allows(_ scope: String) -> Bool {
+        scopes.contains(scope) || scopes.contains("operator.admin")
+            || (scopes.contains("operator.write") && ["operator.read", "operator.talk"].contains(scope))
+    }
+
+    public static func load(_ data: Data?, gateway: String) -> Self? {
+        guard let data, let grant = try? JSONDecoder().decode(Self.self, from: data),
+              grant.gateway == gateway, !grant.token.isEmpty else { return nil }
+        return grant
+    }
+}
+
+public enum OpenClawPairing {
+    public static func instructions(requestId: String?) -> String {
+        let request = requestId.flatMap { id in
+            id.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}\\z", options: .regularExpression) == nil ? nil : id
+        } ?? "<requestId>"
+        return "Check openclaw devices list on the gateway. After verifying this device, run openclaw devices approve \(request)."
+    }
+
+    public static func rejection(_ error: [String: Any]) -> (pending: Bool, expired: Bool, message: String) {
+        let details = error["details"] as? [String: Any]
+        let code = ((details?["code"] as? String) ?? (error["code"] as? String) ?? "").uppercased()
+        let message = error["message"] as? String ?? "Gateway rejected the connection."
+        if code.contains("BOOTSTRAP") || code == "PAIRING_EXPIRED" {
+            return (false, true, "Setup code expired or invalid. Use a fresh code from openclaw qr.")
+        }
+        if code == "PAIRING_REJECTED" { return (false, false, message) }
+        if code == "PAIRING_REQUIRED" || code == "NOT_PAIRED" ||
+            message.lowercased().contains("pairing required") || message.lowercased().contains("approval required") {
+            return (true, false, instructions(requestId: details?["requestId"] as? String))
+        }
+        return (false, false, message)
     }
 }

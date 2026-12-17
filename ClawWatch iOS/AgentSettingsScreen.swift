@@ -15,31 +15,11 @@ struct AgentSettingsScreen: View {
     @State private var token: String = AutoResponderStore.token ?? ""
     @State private var log: [String] = AutoResponderStore.auditLog()
     @State private var node = OpenClawNodeService.shared
-    @State private var nodeURL: String = OpenClawNodeService.shared.gatewayURL
-    @State private var nodeToken: String = OpenClawNodeService.shared.token
-    @State private var remoteURL: String = OpenClawNodeService.shared.remoteURL
     @State private var remoteVoiceURL: String = LiveVoiceService.shared.remoteEndpoint
     @State private var deviceName: String = OpenClawNodeService.shared.displayName
     @State private var showResetConfirm = false
-    @State private var showScanner = false
-    @State private var pasteCode = ""
-    @State private var setupError = false
-
-    private func pair(_ code: String) {
-        guard node.applySetupCode(code) else { setupError = true; return }
-        nodeURL = node.gatewayURL
-        remoteURL = node.remoteURL
-        nodeToken = node.token
-        cfId = CloudflareAccess.clientId
-        cfSecret = CloudflareAccess.clientSecret
-        pasteCode = ""
-    }
-
     @State private var showWatchScanner = false
     @State private var watchPairStatus = ""
-    @State private var cfId: String = CloudflareAccess.clientId
-    @State private var cfSecret: String = CloudflareAccess.clientSecret
-    @State private var discovery = NodeDiscoveryService.shared
     @State private var voice = LiveVoiceService.shared
     @State private var voiceBackend = LiveVoiceService.shared.backend
     @State private var voiceModel = LiveVoiceService.shared.talkModel
@@ -84,6 +64,7 @@ struct AgentSettingsScreen: View {
                             }
                         ))
                     }
+                    Button("Enable notifications") { NotificationService.requestAuthorization() }
                     if AutoResponderStore.isConsented(.health) {
                         Button("Review Health access") { StatusDataService.requestHealthPermissions() }
                     }
@@ -95,47 +76,10 @@ struct AgentSettingsScreen: View {
 
                 // MARK: Node (primary setup)
                 Section {
-                    LabeledContent("Status", value: node.status.rawValue)
-                    if !node.lastEvent.isEmpty {
-                        Text(node.lastEvent).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Button { showScanner = true } label: {
-                        Label("Scan setup QR", systemImage: "qrcode.viewfinder")
-                    }
-                    HStack {
-                        SecureField("or paste setup code", text: $pasteCode)
-                            .autocorrectionDisabled().textInputAutocapitalization(.never)
-                        Button("Apply") {
-                            pair(pasteCode)
-                        }
-                        .disabled(pasteCode.isEmpty)
-                    }
-                    Button(node.status == .connected || node.status == .connecting || node.status == .pending
-                           ? "Disconnect Node" : "Connect as Node") {
-                        if node.status == .idle || node.status == .error { node.start() }
-                        else { node.stop() }
-                    }
-                    Button {
-                        discovery.isBrowsing ? discovery.stop() : discovery.start()
-                    } label: {
-                        Label(discovery.isBrowsing ? "Searching…" : "Find on network",
-                              systemImage: "wifi.router")
-                    }
-                    ForEach(discovery.gateways) { gw in
-                        Button {
-                            node.useDiscovered(endpoint: gw.endpoint, tls: gw.tls, url: gw.url)
-                            nodeURL = gw.url; discovery.stop()
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(gw.name).font(.caption)
-                                Text(gw.url).font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                    if node.hasGateway { GatewayStatus() }
+                    NavigationLink("Gateway setup") { GatewaySetup() }
                 } header: {
-                    Text("OpenClaw node")
-                } footer: {
-                    Text("Scan the QR from `openclaw qr`, or Find on network. First connect needs approval on the gateway.")
+                    Text("OpenClaw")
                 }
 
                 // MARK: Live voice (knobs)
@@ -192,22 +136,9 @@ struct AgentSettingsScreen: View {
                 // MARK: Advanced (fallbacks + niche, collapsed)
                 Section {
                     DisclosureGroup("Advanced", isExpanded: $showAdvanced) {
-                        Text("Connection — normally filled by scan / Find on network")
-                            .font(.caption2).foregroundStyle(.secondary)
-                        TextField("ws://127.0.0.1:18789", text: $nodeURL)
-                            .autocorrectionDisabled().textInputAutocapitalization(.never)
-                            .onChange(of: nodeURL) { _, v in node.gatewayURL = v }
-                        SecureField("Gateway token", text: $nodeToken)
-                            .autocorrectionDisabled().textInputAutocapitalization(.never)
-                            .onChange(of: nodeToken) { _, v in node.token = v }
                         TextField("Device name (nodes list)", text: $deviceName)
                             .onChange(of: deviceName) { _, v in node.displayName = v }
 
-                        Text("Away-from-home fallback (Cloudflare tunnel)")
-                            .font(.caption2).foregroundStyle(.secondary)
-                        TextField("Remote gateway URL (wss://gateway.…)", text: $remoteURL)
-                            .autocorrectionDisabled().textInputAutocapitalization(.never)
-                            .onChange(of: remoteURL) { _, v in node.remoteURL = v }
                         if voiceBackend == .custom {
                             TextField("Remote voice URL (wss://clawvoice.…)", text: $remoteVoiceURL)
                                 .autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -231,15 +162,9 @@ struct AgentSettingsScreen: View {
                                 .onChange(of: voiceToken) { _, v in voice.voiceToken = v }
                         } else {
                             Button("Re-pair voice access") { node.resetVoiceAccess() }
-                            Text("For initial voice authorization, enter the Gateway token above. Each device keeps its own Talk credential after approval.")
+                            Text("Talk uses the operator access granted during pairing. You can also add a gateway token in Gateway setup.")
                                 .font(.caption2).foregroundStyle(.secondary)
                         }
-
-                        TextField("CF-Access-Client-Id", text: $cfId)
-                            .autocorrectionDisabled().textInputAutocapitalization(.never)
-                            .onChange(of: cfId) { _, v in CloudflareAccess.clientId = v }
-                        SecureField("CF-Access-Client-Secret", text: $cfSecret)
-                            .onChange(of: cfSecret) { _, v in CloudflareAccess.clientSecret = v }
 
                         TextField("Command token (optional)", text: $token)
                             .autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -262,7 +187,7 @@ struct AgentSettingsScreen: View {
                             }))
                     }
                 } footer: {
-                    Text("Manual URLs/tokens, Cloudflare Access, the Telegram command token, and proactive context.")
+                    Text("Device name, custom voice settings, Telegram commands and proactive context.")
                 }
 
                 // MARK: Activity
@@ -282,7 +207,7 @@ struct AgentSettingsScreen: View {
                 // MARK: Pair watch
                 Section {
                     Button { showWatchScanner = true } label: {
-                        Label("Pair Watch (scan its QR)", systemImage: "applewatch.radiowaves.left.and.right")
+                        Label("Scan gateway QR for Watch", systemImage: "applewatch.radiowaves.left.and.right")
                     }
                     if !watchPairStatus.isEmpty {
                         Text(watchPairStatus).font(.caption).foregroundStyle(.secondary)
@@ -299,23 +224,6 @@ struct AgentSettingsScreen: View {
                 }
             }
             .navigationTitle("Agent Access")
-            .alert("Could not pair", isPresented: $setupError) {
-                Button("OK") {}
-            } message: {
-                Text("Use a fresh OpenClaw code with a valid local or secure gateway address and bootstrap token.")
-            }
-            .sheet(isPresented: $showScanner) {
-                NavigationStack {
-                    QRScannerView { code in
-                        pair(code)
-                        showScanner = false
-                    }
-                    .ignoresSafeArea()
-                    .navigationTitle("Scan setup QR")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Cancel") { showScanner = false } } }
-                }
-            }
             .sheet(isPresented: $showWatchScanner) {
                 NavigationStack {
                     QRScannerView { code in
@@ -330,7 +238,7 @@ struct AgentSettingsScreen: View {
                         showWatchScanner = false
                     }
                     .ignoresSafeArea()
-                    .navigationTitle("Scan the watch's QR")
+                    .navigationTitle("Scan a fresh gateway QR")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Cancel") { showWatchScanner = false } } }
                 }
@@ -338,11 +246,10 @@ struct AgentSettingsScreen: View {
             .confirmationDialog("Reset OpenClaw Setup?", isPresented: $showResetConfirm, titleVisibility: .visible) {
                 Button("Reset everything", role: .destructive) {
                     node.resetSetup()
-                    nodeURL = ""; nodeToken = ""; deviceName = node.displayName
-                    remoteURL = ""; remoteVoiceURL = ""
+                    deviceName = node.displayName
+                    remoteVoiceURL = ""
                     voiceURL = ""; voiceToken = ""; defaultAgent = ""
                     voiceBackend = .openClaw; voiceModel = .gateway
-                    cfId = ""; cfSecret = ""
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {

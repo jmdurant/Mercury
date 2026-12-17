@@ -19,21 +19,22 @@ struct LoginView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 24) {
-                    Text("AgentOnDemand")
-                        .font(.largeTitle.bold())
-
                     if vm.isLoading {
                         ProgressView()
                             .padding(.top, 40)
                     } else {
-                        qrSection
-                        Divider()
                         phoneSection
+                        Divider()
+                        if vm.qrCodeLink == nil {
+                            Button("Show Telegram login QR") { vm.getQrcodeLink() }
+                        } else {
+                            qrSection
+                        }
                     }
                 }
                 .padding()
             }
-            .navigationTitle("Sign In")
+            .navigationTitle("Connect Telegram")
             .sheet(isPresented: vm.showCode) { codeSheet }
             .sheet(isPresented: vm.showPassword) { passwordSheet }
         }
@@ -43,7 +44,7 @@ struct LoginView: View {
 
     private var qrSection: some View {
         VStack(spacing: 12) {
-            Text("Scan with Telegram")
+            Text("Scan with Telegram on another device")
                 .font(.headline)
             Text("Settings → Devices → Link Desktop Device")
                 .font(.caption)
@@ -68,7 +69,7 @@ struct LoginView: View {
 
     private var phoneSection: some View {
         VStack(spacing: 12) {
-            Text("Or sign in with your phone")
+            Text("Sign in with your phone number")
                 .font(.headline)
             TextField("+1 555 555 5555", text: $phoneNumber)
                 .textFieldStyle(.roundedBorder)

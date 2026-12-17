@@ -62,13 +62,12 @@ final class NodeDiscoveryService {
         isBrowsing = false
     }
 
-    /// One-shot: find the gateway advertising `host` and hand back its live
-    /// Bonjour endpoint. Lets a connect that only has a raw-IP URL (from a QR
-    /// scan, or a persisted URL after relaunch) still dial the endpoint — which
-    /// iOS Local Network privacy allows — instead of the raw IP, which it aborts.
+    /// Match the selected host and port before using an advertised service.
+    /// A QR or a saved raw-IP URL can then reuse the live Bonjour endpoint.
     /// Runs its own browser so it doesn't disturb the UI's `gateways` list.
-    func resolveEndpoint(forHost host: String, timeout: TimeInterval = 3,
+    func resolveEndpoint(for url: URL, timeout: TimeInterval = 3,
                          completion: @escaping (NWEndpoint?, Bool) -> Void) {
+        let port = url.port ?? (url.scheme == "wss" ? 443 : 80)
         let browser = NWBrowser(
             for: .bonjourWithTXTRecord(type: "_openclaw-gw._tcp", domain: "local."),
             using: NWParameters())
@@ -93,9 +92,11 @@ final class NodeDiscoveryService {
                 probe.stateUpdateHandler = { state in
                     switch state {
                     case .ready:
-                        if case let .hostPort(h, _)? = probe.currentPath?.remoteEndpoint {
+                        if case let .hostPort(h, p)? = probe.currentPath?.remoteEndpoint {
                             let hs = "\(h)".split(separator: "%").first.map(String.init) ?? "\(h)"
-                            if hs == host { finish(result.endpoint, tls) }
+                            if hs == url.host && Int(p.rawValue) == port && tls == (url.scheme == "wss") {
+                                finish(result.endpoint, tls)
+                            }
                         }
                         probe.cancel()
                     case .failed, .cancelled:

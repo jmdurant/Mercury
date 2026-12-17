@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SkipFuse
 import AgentCore
 #if canImport(CryptoKit)
 import CryptoKit
@@ -164,7 +165,17 @@ final class AppViewModel {
     private var retryWork: DispatchWorkItem?
     private var connectTimeoutWork: DispatchWorkItem?
     private var gotChallenge = false
-    private var lastRequestId = ""
+    private var bootstrapping = false
+    let chat = OpenClawChat()
+    struct ChatState {
+        var messages: [OpenClawChat.Message] = []
+        var reply = ""
+        var ready = false
+        var waiting = false
+        var error: String?
+        var failedDraft: String?
+    }
+    private(set) var chatState = ChatState()
 
     private var voiceRelay: OpenClawTalkRelay?
     private var customVoiceWS: PlatformWebSocket?
@@ -224,6 +235,18 @@ final class AppViewModel {
         pinnedChatIds = Set(Self.loadInt64Array(forKey: "pinnedChatIds"))
         assistantChatIds = Set(Self.loadInt64Array(forKey: "assistantChatIds"))
         auditLog = Self.loadStringArray(forKey: "agentAuditLog").reversed()
+        observeChat()
+    }
+
+    // AgentCore uses standard Swift Observation. Publish its snapshot from
+    // this SkipFuse observable so Compose can also track streaming updates.
+    private func observeChat() {
+        chatState = withObservationTracking {
+            ChatState(messages: chat.messages, reply: chat.reply, ready: chat.ready,
+                      waiting: chat.waiting, error: chat.error, failedDraft: chat.failedDraft)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeChat() }
+        }
     }
 
     // MARK: - Consent & Audit
@@ -318,13 +341,60 @@ final class AppViewModel {
 
     // MARK: - Setup Code & Discovery
 
+    private func replaceConnection(changed: Bool) {
+        stopNode(disableAutoConnect: false)
+        stopVoice()
+        activeNodeURL = nil
+        connectedViaRemote = false
+        agents = []
+        agentsDefaultId = ""
+        PlatformSecrets.delete("ocOperatorGrant")
+        PlatformSecrets.delete("ocTalkDeviceToken")
+        bootstrapToken = ""
+        deviceToken = ""
+        if changed {
+            remoteURL = ""
+            gatewayToken = ""
+            cfClientId = ""
+            cfClientSecret = ""
+            defaultAgentId = ""
+        }
+    }
+
     @discardableResult
     func applySetupCode(_ raw: String) -> Bool {
-        guard let decoded = OpenClawSetupCode.decode(raw) else { return false }
-        gatewayURL = decoded.url
+        guard let decoded = OpenClawSetupCode.decode(raw) else {
+            nodeLastEvent = "Use a fresh code from openclaw qr with a local or secure gateway URL."
+            return false
+        }
+        replaceConnection(changed: decoded.url != gatewayURL && decoded.url != remoteURL)
+        if decoded.url != remoteURL { gatewayURL = decoded.url }
         bootstrapToken = decoded.bootstrapToken
-        deviceToken = ""
-        nodeLastEvent = "Setup code applied — tap Connect to pair"
+        guard bootstrapToken == decoded.bootstrapToken else {
+            nodeLastEvent = "Could not save the setup code."
+            return false
+        }
+        startNode()
+        return true
+    }
+
+    func configureGateway(primary: String, remote: String, token: String, clientID: String, secret: String) -> Bool {
+        guard !primary.isEmpty || !remote.isEmpty,
+              primary.isEmpty || OpenClawNetworkPolicy.gatewayURL(primary) != nil,
+              remote.isEmpty || OpenClawNetworkPolicy.gatewayURL(remote, remote: true) != nil,
+              clientID.isEmpty == secret.isEmpty else { return false }
+        if primary != gatewayURL || remote != remoteURL {
+            replaceConnection(changed: true)
+        } else {
+            stopNode(disableAutoConnect: false)
+            if token != gatewayToken { resetVoiceAccess() }
+        }
+        gatewayURL = primary
+        remoteURL = remote
+        gatewayToken = token
+        cfClientId = clientID
+        cfClientSecret = secret
+        startNode()
         return true
     }
 
@@ -347,13 +417,6 @@ final class AppViewModel {
         }
     }
 
-    func selectDiscoveredGateway(_ gw: DiscoveredGateway) {
-        gatewayURL = gw.url
-        PlatformSensors.stopGatewayDiscovery()
-        isDiscovering = false
-        nodeLastEvent = "Selected \(gw.name)"
-    }
-
     func requestPermissions() {
         PlatformSensors.requestPermissions()
     }
@@ -364,11 +427,7 @@ final class AppViewModel {
                 guard let self, !raw.isEmpty else { return }
                 if raw.hasPrefix("ERR:") {
                     self.nodeLastEvent = String(raw.dropFirst(4))
-                } else if self.applySetupCode(raw) {
-                    self.startNode()
-                } else {
-                    self.nodeLastEvent = "Scanned QR is not an OpenClaw setup code"
-                }
+                } else { self.applySetupCode(raw) }
             }
         }
     }
@@ -679,6 +738,7 @@ final class AppViewModel {
     }
 
     func stopNode(disableAutoConnect: Bool = true) {
+        chat.close()
         shouldReconnect = false
         if disableAutoConnect { isAutoConnect = false }
         connectionGeneration = UUID()
@@ -705,14 +765,16 @@ final class AppViewModel {
         defaultAgentId = ""
         agents = []
         agentsDefaultId = ""
+        activeNodeURL = nil
+        PlatformSecrets.delete("ocOperatorGrant")
         PlatformSecrets.delete("ocNodePrivateKey")
         PlatformSecrets.delete("ocTalkDeviceToken")
         nodeLastEvent = "Reset — reconfigure and re-approve on the gateway"
     }
 
     private func dialNode(preferRemote: Bool) {
-        let lan = OpenClawNetworkPolicy.validWebSocketURL(gatewayURL)
-        let remote = OpenClawNetworkPolicy.validWebSocketURL(remoteURL)
+        let lan = OpenClawNetworkPolicy.gatewayURL(gatewayURL)
+        let remote = OpenClawNetworkPolicy.gatewayURL(remoteURL, remote: true)
         let target: URL?
         if preferRemote, let remote {
             connectedViaRemote = true
@@ -738,6 +800,7 @@ final class AppViewModel {
         let generation = connectionGeneration
         nodeStatus = .connecting
         gotChallenge = false
+        bootstrapping = false
         activeNodeURL = url
         nodeLastEvent = "Dialing \(url.host ?? "gateway")…"
 
@@ -779,7 +842,7 @@ final class AppViewModel {
                 }
             }
         }
-        client.connect(url: url, headers: cfHeaders)
+        client.connect(url: url, headers: url.scheme == "wss" ? cfHeaders : [])
     }
 
     private func handleNodeDisconnect(_ reason: String, tryRemoteFailover: Bool) {
@@ -787,6 +850,7 @@ final class AppViewModel {
         connectTimeoutWork?.cancel(); connectTimeoutWork = nil
         nodeWS?.close(); nodeWS = nil
         closeOperator()
+        chat.fail("Gateway disconnected. Reconnect to check history.")
         if tryRemoteFailover {
             nodeLastEvent = "LAN unreachable — switching to remote tunnel…"
             dialNode(preferRemote: true)
@@ -802,7 +866,9 @@ final class AppViewModel {
     private func schedulePendingRetry() {
         guard nodeStatus == .pending, retryWork == nil, shouldReconnect else { return }
         guard pendingRetries < 40 else {
-            nodeLastEvent = "Still waiting — approve this device on the gateway, then tap Connect."
+            nodeStatus = .error
+            shouldReconnect = false
+            nodeLastEvent += " Tap Connect after approval."
             return
         }
         pendingRetries += 1
@@ -837,6 +903,7 @@ final class AppViewModel {
                 handleInvoke(payload)
             }
         } else if type == "res", (obj["id"] as? String) == "connect" {
+            guard nodeStatus == .connecting else { return }
             connectTimeoutWork?.cancel(); connectTimeoutWork = nil
             if (obj["ok"] as? Bool) == true {
                 nodeStatus = .connected
@@ -846,40 +913,36 @@ final class AppViewModel {
                 nodeLastEvent = connectedViaRemote ? "Connected via tunnel" : "Connected as node"
                 let payload = obj["payload"] as? [String: Any]
                 let auth = payload?["auth"] as? [String: Any]
-                let issued = (auth?["token"] as? String)
-                    ?? (auth?["deviceToken"] as? String)
+                let issued = (auth?["deviceToken"] as? String)
+                    ?? (auth?["token"] as? String)
                     ?? (payload?["deviceToken"] as? String)
                 if let issued, !issued.isEmpty {
                     deviceToken = issued
-                    bootstrapToken = ""
+                    if deviceToken == issued { bootstrapToken = "" }
+                }
+                if let grant = OpenClawOperatorGrant.handoff(auth: auth, gateway: voiceGatewayIdentity,
+                                                            bootstrap: bootstrapping, url: activeNodeURL),
+                   let data = try? JSONEncoder().encode(grant) {
+                    PlatformSecrets.save("ocOperatorGrant", value: String(decoding: data, as: UTF8.self))
                 }
                 fetchAgents()
             } else {
-                let errObj = obj["error"] as? [String: Any]
-                let code = ((errObj?["code"] as? String) ?? ((errObj?["details"] as? [String: Any])?["code"] as? String) ?? "").uppercased()
-                let msg = (errObj?["message"] as? String) ?? "Gateway rejected"
-                if let rid = (errObj?["details"] as? [String: Any])?["requestId"] as? String { lastRequestId = rid }
-                if code.contains("BOOTSTRAP") {
-                    bootstrapToken = ""
-                    shouldReconnect = false
-                    nodeStatus = .error
-                    nodeLastEvent = "Setup code expired — paste a fresh code"
-                } else if code.contains("PAIRING") || code == "NOT_PAIRED" || msg.lowercased().contains("pair") || msg.lowercased().contains("approv") {
+                let result = OpenClawPairing.rejection(obj["error"] as? [String: Any] ?? [:])
+                nodeLastEvent = result.message
+                if result.expired { bootstrapToken = "" }
+                if result.pending {
                     nodeStatus = .pending
-                    nodeLastEvent = lastRequestId.isEmpty
-                        ? "Waiting for approval (`openclaw nodes approve`)"
-                        : "Waiting for approval (request \(lastRequestId.prefix(8)))"
                     schedulePendingRetry()
                 } else {
                     shouldReconnect = false
                     nodeStatus = .error
-                    nodeLastEvent = "Rejected: \(msg)"
                 }
             }
         }
     }
 
     private func sendNodeConnect(nonce: String) {
+        bootstrapping = activeNodeAuthField == "bootstrapToken"
         let identity = loadOrCreateIdentity()
         let signedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
         let payload = OpenClawSigning.v3Payload(
@@ -997,7 +1060,10 @@ final class AppViewModel {
     // MARK: - Operator Agent Roster
 
     private func fetchAgents() {
-        guard !gatewayToken.isEmpty, let target = activeNodeURL else { return }
+        guard operatorAuth(for: "operator.read") != nil, let target = activeNodeURL else {
+            nodeLastEvent = "Node connected. Pair with operator access or add a gateway token for agent discovery."
+            return
+        }
         closeOperator()
         let client = PlatformWebSocket()
         operatorWS = client
@@ -1007,7 +1073,7 @@ final class AppViewModel {
                 self.handleOperatorFrame(text)
             }
         }
-        client.connect(url: target, headers: cfHeaders)
+        client.connect(url: target, headers: target.scheme == "wss" ? cfHeaders : [])
     }
 
     private func handleOperatorFrame(_ text: String) {
@@ -1020,6 +1086,7 @@ final class AppViewModel {
             if (obj["ok"] as? Bool) == true {
                 sendOperatorFrame(["type": "req", "id": "agents.list", "method": "agents.list", "params": [:]])
             } else {
+                nodeLastEvent = OpenClawPairing.rejection(obj["error"] as? [String: Any] ?? [:]).message
                 closeOperator()
             }
         } else if type == "res", (obj["id"] as? String) == "agents.list" {
@@ -1043,32 +1110,67 @@ final class AppViewModel {
         }
     }
 
+    private func operatorAuth(for scope: String) -> (value: String, field: String)? {
+        let data = Data(PlatformSecrets.load("ocOperatorGrant").utf8)
+        if let grant = OpenClawOperatorGrant.load(data, gateway: voiceGatewayIdentity), grant.allows(scope) {
+            return (grant.token, "deviceToken")
+        }
+        return gatewayToken.isEmpty ? nil : (gatewayToken, "token")
+    }
+
+    func openChat(agentID: String) {
+        guard nodeStatus == .connected, let target = activeNodeURL else {
+            chat.fail("Connect to your gateway to open chat.")
+            return
+        }
+        let writable = operatorAuth(for: "operator.write") != nil
+        guard let auth = operatorAuth(for: writable ? "operator.write" : "operator.read") else {
+            chat.fail("Pair with a fresh setup code or add a gateway token for chat access.")
+            return
+        }
+        let scopes = writable ? ["operator.read", "operator.write"] : ["operator.read"]
+        chat.start(agentID: agentID, client: PlatformWebSocket(), writable: writable, parameters: { [weak self] nonce in
+            self?.operatorParameters(nonce: nonce, auth: auth, scopes: scopes)
+        }) { client in
+            client.connect(url: target, headers: target.scheme == "wss" ? cfHeaders : [])
+        }
+    }
+
     private func sendOperatorConnect(nonce: String) {
+        guard let auth = operatorAuth(for: "operator.read"),
+              let params = operatorParameters(nonce: nonce, auth: auth, scopes: ["operator.read"]) else {
+            closeOperator()
+            return
+        }
+        sendOperatorFrame(["type": "req", "id": "connect", "method": "connect", "params": params])
+    }
+
+    private func operatorParameters(nonce: String, auth: (value: String, field: String),
+                                    scopes: [String]) -> [String: Any]? {
         let identity = loadOrCreateIdentity()
         let signedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
         let payload = OpenClawSigning.v3Payload(
             deviceId: identity.deviceId, clientId: operatorClientId, mode: "ui", role: "operator",
-            scopes: ["operator.read"], signedAtMs: signedAtMs, credential: gatewayToken,
+            scopes: scopes, signedAtMs: signedAtMs, credential: auth.value,
             nonce: nonce, platform: platformName, deviceFamily: deviceFamilyName
         )
-        guard let sig = try? identity.privateKey.signature(for: Data(payload.utf8)) else { closeOperator(); return }
-        let params: [String: Any] = [
+        guard let sig = try? identity.privateKey.signature(for: Data(payload.utf8)) else { return nil }
+        return [
             "minProtocol": protocolVersion, "maxProtocol": protocolVersion,
             "client": [
                 "id": operatorClientId, "displayName": deviceName, "version": "1.0.0",
                 "platform": platformName, "deviceFamily": deviceFamilyName,
                 "mode": "ui", "instanceId": identity.deviceId,
             ],
-            "role": "operator", "scopes": ["operator.read"],
+            "role": "operator", "scopes": scopes,
             "device": [
                 "id": identity.deviceId,
                 "publicKey": OpenClawSigning.base64url(identity.privateKey.publicKey.rawRepresentation),
                 "signature": OpenClawSigning.base64url(sig),
                 "signedAt": signedAtMs, "nonce": nonce,
             ],
-            "auth": ["token": gatewayToken],
+            "auth": [auth.field: auth.value],
         ]
-        sendOperatorFrame(["type": "req", "id": "connect", "method": "connect", "params": params])
     }
 
     private func sendOperatorFrame(_ frame: [String: Any]) {
@@ -1094,7 +1196,7 @@ final class AppViewModel {
            let val = saved["token"], !val.isEmpty {
             return (val, "deviceToken")
         }
-        return gatewayToken.isEmpty ? nil : (gatewayToken, "token")
+        return operatorAuth(for: "operator.talk")
     }
 
     private func saveVoiceToken(_ token: String, gatewayIdentity: String) {
@@ -1162,8 +1264,8 @@ final class AppViewModel {
 
     private func startOpenClawTalk() {
         let target = activeNodeURL
-            ?? OpenClawNetworkPolicy.validWebSocketURL(gatewayURL)
-            ?? OpenClawNetworkPolicy.validWebSocketURL(remoteURL)
+            ?? OpenClawNetworkPolicy.gatewayURL(gatewayURL)
+            ?? OpenClawNetworkPolicy.gatewayURL(remoteURL, remote: true)
         guard let url = target else {
             failVoice("Set an OpenClaw Gateway URL in Settings first.")
             return
@@ -1173,31 +1275,7 @@ final class AppViewModel {
         let transport = PlatformWebSocket()
         let relay = OpenClawTalkRelay(agentId: defaultAgentId, model: talkModel.modelID, client: transport) { [weak self] nonce in
             guard let self, let cred else { return nil }
-            let identity = self.loadOrCreateIdentity()
-            let signedAt = Int64(Date().timeIntervalSince1970 * 1000)
-            let scopes = ["operator.talk"]
-            let payload = OpenClawSigning.v3Payload(
-                deviceId: identity.deviceId, clientId: self.operatorClientId, mode: "ui", role: "operator",
-                scopes: scopes, signedAtMs: signedAt, credential: cred.value, nonce: nonce,
-                platform: self.platformName, deviceFamily: self.deviceFamilyName
-            )
-            guard let sig = try? identity.privateKey.signature(for: Data(payload.utf8)) else { return nil }
-            return [
-                "minProtocol": self.protocolVersion, "maxProtocol": self.protocolVersion,
-                "client": [
-                    "id": self.operatorClientId, "displayName": self.deviceName + " Voice",
-                    "version": "1.0.0", "platform": self.platformName, "deviceFamily": self.deviceFamilyName,
-                    "mode": "ui", "instanceId": identity.deviceId,
-                ],
-                "role": "operator", "scopes": scopes,
-                "device": [
-                    "id": identity.deviceId,
-                    "publicKey": OpenClawSigning.base64url(identity.privateKey.publicKey.rawRepresentation),
-                    "signature": OpenClawSigning.base64url(sig),
-                    "signedAt": signedAt, "nonce": nonce,
-                ],
-                "auth": [cred.field: cred.value],
-            ]
+            return self.operatorParameters(nonce: nonce, auth: cred, scopes: ["operator.talk"])
         }
         voiceRelay = relay
         relay.onAuthenticated = { [weak self] token in
@@ -1284,7 +1362,7 @@ final class AppViewModel {
             }
         }
         relay.start { client in
-            client.connect(url: url, headers: cfHeaders)
+            client.connect(url: url, headers: url.scheme == "wss" ? cfHeaders : [])
         }
     }
 
@@ -1358,7 +1436,7 @@ final class AppViewModel {
         }
         voiceTimeoutWork = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: timeout)
-        client.connect(url: url, headers: cfHeaders)
+        client.connect(url: url, headers: url.scheme == "wss" ? cfHeaders : [])
     }
 
     private func handleCapturedAudio(base64: String, rms: Double, isTalk: Bool) {

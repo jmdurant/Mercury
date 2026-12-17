@@ -3,36 +3,37 @@ import AgentCore
 
 struct ContentView: View {
     @State var model = AppViewModel.shared
-    @State var selectedTab = "chats"
-    @State var pasteCode = ""
-    @State var showResetConfirm = false
+    @State var selectedTab = "node"
 
     init() {}
 
     var body: some View {
         TabView(selection: $selectedTab) {
+            GatewayTab()
+                .tag("node")
+                .tabItem { Label("Node", systemImage: "house") }
+
             TelegramChatsTab()
                 .tag("chats")
-                .tabItem { Label("Chats", systemImage: "message.fill") }
+                .tabItem { Label("Telegram", systemImage: "paperplane") }
 
-            voiceTab
+            VoiceTab()
                 .tag("voice")
-                .tabItem { Label("Voice", systemImage: "waveform") }
+                .tabItem { Label("Voice", systemImage: "phone") }
 
-            nodeTab
-                .tag("node")
-                .tabItem { Label("Node", systemImage: "network") }
-
-            settingsTab
+            SettingsTab()
                 .tag("settings")
                 .tabItem { Label("Settings", systemImage: "gearshape") }
         }
         .onChange(of: model.voiceTabRequest) { _, _ in selectedTab = "voice" }
     }
 
-    // MARK: - Voice Tab
+}
 
-    private var voiceTab: some View {
+struct VoiceTab: View {
+    @State var model = AppViewModel.shared
+
+    var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
@@ -40,7 +41,7 @@ struct ContentView: View {
                         .fill(voiceOrbColor)
                         .frame(width: 112, height: 112)
                         .overlay(
-                            Image(systemName: "waveform")
+                            Image(systemName: "phone.fill")
                                 .font(.system(size: 40))
                                 .foregroundStyle(.white)
                         )
@@ -68,7 +69,7 @@ struct ContentView: View {
                     } label: {
                         Label(
                             model.voiceState == .live || model.voiceState == .connecting ? "End" : "Talk",
-                            systemImage: model.voiceState == .live || model.voiceState == .connecting ? "phone.down.fill" : "mic.fill"
+                            systemImage: model.voiceState == .live || model.voiceState == .connecting ? "xmark" : "phone.fill"
                         )
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
@@ -157,11 +158,47 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Node Tab
+}
 
-    private var nodeTab: some View {
+struct GatewayTab: View {
+    @State var model = AppViewModel.shared
+    @State var pasteCode = ""
+
+    private var pairing: some View {
+        Section("Pair with Setup QR or Code") {
+            Button {
+                model.scanSetupQR()
+            } label: {
+                Label("Scan Setup QR", systemImage: "camera.viewfinder")
+            }
+            Text("Run `openclaw qr` on your gateway and scan the code here.").font(.caption)
+            SecureField("Or paste setup code", text: $pasteCode)
+            Button("Apply Setup Code") {
+                if model.applySetupCode(pasteCode) {
+                    pasteCode = ""
+                }
+            }
+        }
+    }
+
+    var body: some View {
         NavigationStack {
             List {
+                if model.nodeStatus == .connected {
+                    Section("Message an agent") {
+                        if model.agents.isEmpty {
+                            NavigationLink("Message agent") {
+                                GatewayChatScreen(agentID: model.agentsDefaultId, title: "Agent")
+                            }
+                        }
+                        ForEach(model.agents) { agent in
+                            NavigationLink(agent.name) {
+                                GatewayChatScreen(agentID: agent.id, title: agent.name)
+                            }
+                        }
+                    }
+                }
+                if model.gatewayURL.isEmpty && model.remoteURL.isEmpty { pairing }
                 Section("OpenClaw Node") {
                     HStack {
                         Text("Status")
@@ -185,30 +222,18 @@ struct ContentView: View {
                             model.stopNode()
                         }
                     }
+                    .disabled(model.gatewayURL.isEmpty && model.remoteURL.isEmpty)
                 }
 
-                Section("Pair with Setup QR or Code") {
-                    Button {
-                        model.scanSetupQR()
-                    } label: {
-                        Label("Scan Setup QR", systemImage: "qrcode.viewfinder")
-                    }
-                    TextField("or paste `openclaw qr` setup code", text: $pasteCode)
-                    Button("Apply Setup Code") {
-                        if model.applySetupCode(pasteCode) {
-                            pasteCode = ""
-                        }
-                    }
-                    .disabled(pasteCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-
+                if !model.gatewayURL.isEmpty || !model.remoteURL.isEmpty { pairing }
+                NavigationLink("Manual connection") { GatewayEditor() }
                 Section("Local Network Discovery") {
                     Button(model.isDiscovering ? "Stop Searching" : "Find Gateway on Wi-Fi") {
                         model.toggleDiscovery()
                     }
                     ForEach(model.discoveredGateways) { gw in
-                        Button {
-                            model.selectDiscoveredGateway(gw)
+                        NavigationLink {
+                            GatewayEditor(discovered: gw.url)
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(gw.name).font(.subheadline)
@@ -244,9 +269,13 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Settings Tab
+}
 
-    private var settingsTab: some View {
+struct SettingsTab: View {
+    @State var model = AppViewModel.shared
+    @State var showResetConfirm = false
+
+    var body: some View {
         NavigationStack {
             Form {
                 Section("Agent May Access") {
@@ -259,16 +288,9 @@ struct ContentView: View {
                 }
 
                 Section("Gateway Connection") {
-                    TextField("LAN URL (ws://192.168.x.x:18789)", text: $model.gatewayURL)
-                    TextField("Remote Tunnel (wss://gateway.example.com)", text: $model.remoteURL)
-                    SecureField("Gateway Token", text: $model.gatewayToken)
+                    NavigationLink("Gateway setup") { GatewayEditor() }
                     TextField("Device Name", text: $model.deviceName)
                     Toggle("Auto-connect on launch", isOn: $model.isAutoConnect)
-                }
-
-                Section("Cloudflare Access (Optional)") {
-                    TextField("CF-Access-Client-Id", text: $model.cfClientId)
-                    SecureField("CF-Access-Client-Secret", text: $model.cfClientSecret)
                 }
 
                 Section("Voice Options") {
@@ -333,6 +355,111 @@ struct ContentView: View {
             } message: {
                 Text("Clears gateway URLs, encrypted tokens, and this device’s Ed25519 identity.")
             }
+        }
+    }
+}
+
+struct GatewayEditor: View {
+    @Environment(\.dismiss) var dismiss
+    private let model = AppViewModel.shared
+    var discovered: String? = nil
+    @State var primary = ""
+    @State var remote = ""
+    @State var token = ""
+    @State var clientID = ""
+    @State var secret = ""
+    @State var invalid = false
+
+    var body: some View {
+        Form {
+            Section("Gateway") {
+                TextField("Gateway URL", text: $primary)
+                TextField("Remote wss:// URL", text: $remote)
+                SecureField("Gateway token", text: $token)
+            }
+            Section("Cloudflare Access (optional)") {
+                TextField("Client ID", text: $clientID)
+                SecureField("Client secret", text: $secret)
+            }
+            if invalid {
+                Text("Check gateway URLs and enter both Cloudflare fields or leave both empty.").foregroundStyle(.red)
+            }
+            Button("Save and connect") {
+                if model.configureGateway(primary: primary, remote: remote, token: token, clientID: clientID, secret: secret) {
+                    dismiss()
+                } else { invalid = true }
+            }
+        }
+        .navigationTitle("Gateway setup")
+        .onAppear {
+            primary = discovered ?? model.gatewayURL
+            if primary == model.gatewayURL {
+                remote = model.remoteURL
+                token = model.gatewayToken
+                clientID = model.cfClientId
+                secret = model.cfClientSecret
+            }
+        }
+        .onChange(of: primary) { old, value in
+            if old == model.gatewayURL && value != old && remote == model.remoteURL { remote = "" }
+            clearIfChanged()
+        }
+        .onChange(of: remote) { _, _ in clearIfChanged() }
+    }
+
+    private func clearIfChanged() {
+        if primary != model.gatewayURL || remote != model.remoteURL {
+            token = ""
+            clientID = ""
+            secret = ""
+        }
+    }
+}
+
+struct GatewayChatScreen: View {
+    let agentID: String
+    let title: String
+    private let model = AppViewModel.shared
+    private var chat: AppViewModel.ChatState { model.chatState }
+    @State var draft = ""
+
+    var body: some View {
+        VStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach(chat.messages) { message in
+                            Text(message.text)
+                                .padding(10)
+                                .background(message.isUser ? Color.blue.opacity(0.2) : Color.secondary.opacity(0.14))
+                                .cornerRadius(12)
+                                .frame(maxWidth: .infinity, alignment: message.isUser ? .trailing : .leading)
+                        }
+                        if !chat.reply.isEmpty { Text(chat.reply) }
+                        else if chat.waiting { ProgressView() }
+                        if let error = chat.error {
+                            Text(error)
+                            Button("Reconnect") { model.openChat(agentID: agentID) }
+                        } else if !chat.ready { ProgressView() }
+                        else if chat.messages.isEmpty { Text("Start a conversation with \(title).") }
+                        Color.clear.frame(height: 1).id("end")
+                    }.padding()
+                }
+                .onChange(of: chat.messages.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: chat.reply) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+            }
+            HStack {
+                TextField("Message", text: $draft)
+                Button("Send") { if model.chat.send(draft) { draft = "" } }
+                    .disabled(!chat.ready || chat.waiting)
+            }.padding()
+        }
+        .navigationTitle(title)
+        .onAppear { model.openChat(agentID: agentID) }
+        .onDisappear { model.chat.close() }
+        .onChange(of: chat.failedDraft) { _, text in if let text, draft.isEmpty { draft = text } }
+        .onChange(of: model.nodeStatus) { _, status in
+            if status == .connected { model.openChat(agentID: agentID) }
         }
     }
 }

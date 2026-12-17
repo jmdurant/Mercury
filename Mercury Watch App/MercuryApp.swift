@@ -25,17 +25,7 @@ struct MercuryApp: App {
     var body: some Scene {
         WindowGroup {
 
-            let isMock = AppState.shared.isMock
-            let isAuthenticated = AppState.shared.isAuthenticated
-
-            if isMock || isAuthenticated == true {
-                HomePage()
-            } else if isAuthenticated == false {
-                LoginPage()
-            } else {
-                ProgressView()
-            }
-
+            HomePage()
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active && !isLuminanceReduced {

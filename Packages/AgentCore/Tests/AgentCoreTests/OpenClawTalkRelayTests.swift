@@ -1,7 +1,7 @@
 import XCTest
 @testable import AgentCore
 
-private final class MockWebSocketTransport: WebSocketTransport {
+final class MockWebSocketTransport: WebSocketTransport {
     var onOpen: (() -> Void)?
     var onText: ((String) -> Void)?
     var onData: ((Data) -> Void)?
@@ -61,6 +61,20 @@ private final class MockWebSocketTransport: WebSocketTransport {
 }
 
 final class OpenClawTalkRelayTests: XCTestCase {
+
+    func testTalkApprovalExplainsDeviceRequest() {
+        let ws = MockWebSocketTransport()
+        let relay = OpenClawTalkRelay(agentId: "main", model: nil, client: ws) { _ in ["role": "operator"] }
+        var message = ""
+        relay.onError = { message = $0 }
+        relay.start { _ in }
+        ws.deliver(["type": "event", "event": "connect.challenge", "payload": ["nonce": "test"]])
+        ws.deliver(["type": "res", "id": ws.sent[0]["id"]!, "ok": false,
+                    "error": ["details": ["code": "PAIRING_REQUIRED", "requestId": "talk-approval-id"]]])
+        XCTAssertTrue(message.contains("openclaw devices approve talk-approval-id"))
+        XCTAssertTrue(ws.closed)
+        XCTAssertTrue(OpenClawPairing.instructions(requestId: "invalid id").hasSuffix("approve <requestId>."))
+    }
 
     func testTalkSessionOrderingBargeInAndGracefulClose() {
         let ws = MockWebSocketTransport()

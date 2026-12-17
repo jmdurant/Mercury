@@ -20,27 +20,25 @@ struct LoginPage: View {
     var body: some View {
         NavigationStack {
             VStack {
-                QR()
-                Text(vm.state == nil ? "Connecting..." : "Login with QR code")
-                    .padding(.top)
-                    .padding(.bottom, vm.showFullscreenQR ? 0 : -20)
+                if let error = vm.errorMessage, vm.qrCodeLink == nil, !vm.isLoading {
+                    Text(error).font(.caption)
+                    Button("Retry", action: vm.getQrcodeLink)
+                } else {
+                    QR()
+                    Text(vm.state == nil ? "Connecting..." : "Scan with Telegram")
+                        .padding(.top)
+                        .padding(.bottom, vm.showFullscreenQR ? 0 : -20)
+                }
             }
             .containerBackground(for: .navigation) {
                 background()
             }
             .navigationTitle {
-                Text("AgentOnDemand")
+                Text("Telegram")
                     .foregroundStyle(vm.showFullscreenQR ? .white : .blue)
                     .opacity(vm.showFullscreenQR ? 0 : 1)
             }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if !vm.showFullscreenQR {
-                        NavigationLink { WatchAgentConversation() } label: {
-                            Label("Talk to Agent", systemImage: "waveform")
-                        }
-                    }
-                }
                 ToolbarItem(placement: .topBarLeading) {
                     Button(
                         "Info",

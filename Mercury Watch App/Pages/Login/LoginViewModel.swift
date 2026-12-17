@@ -35,10 +35,8 @@ class LoginViewModel: TDLibViewModel {
     var isLoading: Bool = true
     var errorMessage: String? = nil
     var showFullscreenQR: Bool = false
-    // Phone login: the app auto-requests a QR at launch (moving TDLib into
-    // WaitOtherDeviceConfirmation), so a phone submit must first reset the
-    // auth flow back to WaitPhoneNumber. We stash the number and submit it
-    // once that state arrives.
+    // Switching from a Telegram QR to phone login can require TDLib to
+    // return to WaitPhoneNumber. Keep the pending number for that transition.
     private var pendingPhoneNumber: String? = nil
     private var phoneResetInFlight = false
     private var watchdog: Task<Void, Never>? = nil
@@ -113,8 +111,6 @@ class LoginViewModel: TDLibViewModel {
     
     override func authorizationStateUpdate(state: AuthorizationState) {
         
-        self.logger.log(state, level: .debug)
-        
         switch state {
             
         case .authorizationStateWaitPhoneNumber: // Triggered at app start and after each logout
@@ -125,10 +121,12 @@ class LoginViewModel: TDLibViewModel {
                 // instead of looping.)
                 self.submitAuthenticationPhoneNumber(pending)
             } else if self.state != .phoneNumberLogin {
-                withAnimation {
-                    self.isLoading = true
-                }
-                self.getQrcodeLink()
+                #if os(iOS)
+                // On the phone, Telegram number entry must work without a second device.
+                Task { @MainActor in self.isLoading = false }
+                #else
+                Task { @MainActor in self.getQrcodeLink() }
+                #endif
             }
             
         case .authorizationStateWaitOtherDeviceConfirmation(let info): // Requested qrcode login, link available
@@ -161,13 +159,18 @@ class LoginViewModel: TDLibViewModel {
     }
     
     func getQrcodeLink() {
+        errorMessage = nil
+        isLoading = true
         Task {
             do {
                 let result = try await TDLibManager.shared.client?.requestQrCodeAuthentication(otherUserIds: [])
                 self.logger.log(result)
                 
             } catch {
-                self.logger.log(error, level: .error)
+                await MainActor.run {
+                    self.isLoading = false
+                    self.errorMessage = "Could not get a Telegram QR. Try again or use your phone number."
+                }
             }
         }
     }

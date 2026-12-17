@@ -16,42 +16,13 @@ import AgentCore
 /// working with no headers.
 enum CloudflareAccess {
 
-    private static func synced(_ key: String) -> String {
-        NSUbiquitousKeyValueStore.default.string(forKey: key)
-            ?? UserDefaults.standard.string(forKey: key) ?? ""
-    }
-    private static func setSynced(_ key: String, _ value: String) {
-        NSUbiquitousKeyValueStore.default.set(value, forKey: key)
-        NSUbiquitousKeyValueStore.default.synchronize()
-        UserDefaults.standard.set(value, forKey: key)
-    }
-
     static var clientId: String {
-        get { synced("cfAccessClientId") } set { setSynced("cfAccessClientId", newValue) }
+        get { OpenClawNodeService.shared.readSecret("cfAccessClientId", synced: true) }
+        set { OpenClawNodeService.shared.saveSecret(newValue, key: "cfAccessClientId", synced: true) }
     }
     static var clientSecret: String {
-        get {
-            KeychainService.migrateSecret(
-                key: "cfAccessClientSecret",
-                synchronizable: true,
-                legacyRead: { synced("cfAccessClientSecret") },
-                legacyScrub: {
-                    if NSUbiquitousKeyValueStore.default.object(forKey: "cfAccessClientSecret") != nil {
-                        NSUbiquitousKeyValueStore.default.removeObject(forKey: "cfAccessClientSecret")
-                        NSUbiquitousKeyValueStore.default.synchronize()
-                    }
-                    UserDefaults.standard.removeObject(forKey: "cfAccessClientSecret")
-                }
-            )
-        }
-        set {
-            KeychainService.saveString(newValue, forKey: "cfAccessClientSecret", synchronizable: true)
-            if NSUbiquitousKeyValueStore.default.object(forKey: "cfAccessClientSecret") != nil {
-                NSUbiquitousKeyValueStore.default.removeObject(forKey: "cfAccessClientSecret")
-                NSUbiquitousKeyValueStore.default.synchronize()
-            }
-            UserDefaults.standard.removeObject(forKey: "cfAccessClientSecret")
-        }
+        get { OpenClawNodeService.shared.readSecret("cfAccessClientSecret", synced: true) }
+        set { OpenClawNodeService.shared.saveSecret(newValue, key: "cfAccessClientSecret", synced: true) }
     }
     static var isConfigured: Bool { !clientId.isEmpty && !clientSecret.isEmpty }
 

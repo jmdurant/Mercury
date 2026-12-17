@@ -1,8 +1,27 @@
 # AgentOnDemand
 
-**A Telegram client for Apple Watch and iPhone, built as an agent-native surface.**
+**An OpenClaw client for standalone Apple Watch, iPhone and Android, with optional Telegram messaging.**
 
-AgentOnDemand (formerly ClawWatch) is a fork of [Mercury](https://github.com/mercurytelegram/Mercury) — the open-source standalone Telegram client for Apple Watch — extended into a two-app, agent-connected system. It keeps everything Mercury does on the wrist, adds a native iPhone app that shares the same engine, and turns the whole thing into a device your AI agent can *talk to and act through* — over Telegram, as a structured OpenClaw node, and by live voice.
+AgentOnDemand (formerly ClawWatch) grew out of [Mercury](https://github.com/mercurytelegram/Mercury), a standalone Telegram client for Apple Watch. Each device can connect directly to an OpenClaw gateway for text chat, voice and device tools. The Watch can run independently of the iPhone.
+
+## First connection
+
+1. Start a gateway reachable from the device. Prefer `wss://`, which is required for remote access. On trusted private Wi-Fi you can use `ws://` with [limited pairing permissions](https://docs.openclaw.ai/cli/qr). A gateway bound only to loopback needs a reachable proxy or tunnel before another device can connect.
+2. Generate a fresh [mobile setup code](https://docs.openclaw.ai/cli/qr) for each device. Keep it private.
+   - **Standalone Watch** — Open **Gateway setup** and enter the output of `openclaw qr --setup-code-only`. Alternatively, choose **Find on Wi-Fi** or enter the address and gateway token. Review the addresses and use **Save and connect** for manual setup. You can leave the local address empty for a tunnel.
+   - **iPhone** — Run `openclaw qr` on the gateway and tap **Scan gateway QR**. Code entry, Wi-Fi discovery and manual setup are available on the same screen.
+   - **Watch with an iPhone** — On the iPhone, open the gear and choose **Scan gateway QR for Watch**. Scan a second, fresh gateway code and open the Watch app promptly. The phone queues the code over WatchConnectivity. The Watch pairs directly under its own identity.
+   - **Android** — Open **Node** and scan the gateway QR or paste a setup code. You can also use local discovery or manual connection.
+3. If approval is pending, review `openclaw devices list` on the gateway. Verify the device and requested access, then run `openclaw devices approve <requestId>` with the full ID. If commands need separate approval, check `openclaw nodes pending` and use `openclaw nodes approve <nodeRequestId>` for the matching command request. [Device approvals](https://docs.openclaw.ai/cli/devices) and [node approvals](https://docs.openclaw.ai/cli/nodes) have distinct IDs.
+4. Choose an agent under **Message an agent** for direct text chat, or open **Talk to agent** (Android **Voice**). The gateway must authorize the relevant operator scopes. If the code only grants node access, pair with a fresh code that includes operator access or enter a gateway token in **Gateway setup**.
+
+### Text and voice sessions
+
+Direct text uses [OpenClaw WebChat](https://docs.openclaw.ai/web/webchat) over an operator socket. It loads up to 60 recent messages through `chat.history`, submits text with `chat.send` and displays streaming replies. Each named agent uses a stable `agent:<id>:agentondemand-chat` session across devices. Text history stays on the gateway, separate from voice and Telegram. Reconnecting reloads history without resending an interrupted message.
+
+### Optional Telegram sign-in
+
+Open **Telegram** on the phone or **Connect Telegram** on the Watch. Use a phone number, or on Apple devices scan the displayed Telegram QR using an existing Telegram session on another device. On the Watch, phone number entry is under **Info**. The [Telegram login QR](https://core.telegram.org/api/qr-login) is separate from the gateway setup QR.
 
 > This is a personal fork under DoctorDuRant LLC. For the original standalone watch client, see the [upstream Mercury project](https://github.com/mercurytelegram/Mercury). Credits to the original authors are at the bottom.
 
@@ -10,9 +29,9 @@ AgentOnDemand (formerly ClawWatch) is a fork of [Mercury](https://github.com/mer
 
 ## What's in this fork
 
-- **Two native apps that share one engine.** The watchOS app and a new iPhone app (`ClawWatch iOS`) are built on the same TDLib service core — messaging, health/status, the agent logic — with per-platform UI on top.
+- **Shared Apple engine.** The watchOS app and a new iPhone app (`ClawWatch iOS`) are built on the same TDLib service core — messaging, health/status, the agent logic — with per-platform UI on top.
 - **A companion + standalone watch.** The watch app installs on its own *and* pairs with the phone, so it can relay through the phone when nearby and run independently otherwise.
-- **An AI agent channel with three doors:** Telegram `#`-commands (works anywhere), a structured **OpenClaw node** (the agent's direct JSON API into the device), and a **live voice** channel.
+- **Direct OpenClaw chat**, live voice and device tools, plus Telegram `#`-commands.
 - **Remote access without a VPN** via Cloudflare Tunnel — so the standalone watch can reach a private gateway from anywhere.
 - A trust layer (per-category consent, a command token, rate limiting, an audit log) over all of it.
 
@@ -32,12 +51,12 @@ AgentOnDemand (formerly ClawWatch) is a fork of [Mercury](https://github.com/mer
         │  │  │
         │  │  └── Live voice ....... OpenClaw Talk relay, or custom voice server
         │  └───── OpenClaw node .... wss:// → OpenClaw gateway (structured tools)
-        └──────── Telegram ......... Telegram's servers (always-on floor)
+        └──────── Telegram ......... Telegram's servers (optional)
 
               off-network: gateway + voice exposed via Cloudflare Tunnel
 ```
 
-**Three channels, by design.** Telegram is the reliable floor — text and `#`-commands, works anywhere with internet, no infrastructure. The OpenClaw node is the agent's direct, structured tool API. Live voice is the spoken channel. Nothing replaces Telegram; the others are upgrades that need a reachable gateway.
+OpenClaw uses separate node and operator connections. The node receives tool requests. Operator connections handle agent discovery, direct messages and Talk. Telegram can operate independently of the gateway.
 
 ---
 
@@ -75,9 +94,9 @@ Real-time text; voice notes (waveform + OGG Opus); photos with captions (send on
 
 ## The AI agent channel
 
-Designed for use with [OpenClaw](https://github.com/openclaw/openclaw) (or any agent framework on Telegram). Mark any chat as an assistant chat (brain icon); the agent then reaches the device three ways.
+For the optional Telegram integration, mark a chat as an assistant chat using the brain icon. Direct OpenClaw connections work without designating a Telegram chat.
 
-### 1. Telegram `#`-commands — the floor
+### 1. Telegram `#`-commands
 
 Works anywhere with internet, no gateway needed. Natural-language queries ("what's your heart rate?") also work. Silent `#`-commands suppress the notification and reply in place.
 
@@ -99,9 +118,7 @@ The phone (and the watch) register as first-class **OpenClaw nodes**, so the age
 
 Node commands: `battery.get` `location.get` `health.snapshot` `device.info` `heart.get` `steps.get` `sleep.get` `workout.get` `calendar.get` `weather.get` `system.notify` — plus **watch-only sensors relayed from the phone over WatchConnectivity**: `watch.heart` `watch.temp` `watch.o2` `watch.rings` `watch.health`.
 
-On the watch, tap the waveform on the Telegram login screen or **Talk to Agent** on the home screen. Open **Agent settings → Gateway setup**. Enter a fresh setup code or supply the gateway address and token. Use `wss://` for remote access. A private LAN address can use `ws://`. For a tunnel alone, leave the local field empty. Enter both Cloudflare Access fields if the tunnel requires them.
-
-Approve the watch separately on the gateway. Talk may require its own operator approval and a gateway token. Addresses and shared credentials sync through iCloud. Device grants stay local. A new pairing replaces the active connection. Opening the app resumes an enabled node, and **Disconnect** turns off automatic connection.
+Gateway addresses sync through iCloud as defaults for a new Apple device. A device with a saved route keeps its own addresses and reconnect preference. Direct pairing grants and device identities stay local. Saved gateway credentials are tied to the selected addresses. Review both addresses before saving because changing either clears the credential fields. Disconnect disables automatic reconnection on that device.
 
 ### 3. Live voice
 
@@ -159,7 +176,7 @@ Minimal `~/.openclaw/openclaw.json` — set a token and allowlist ClawWatch's no
 }
 ```
 
-You also need a model/LLM configured in OpenClaw for the agent to *use* the node. Pair the device with `openclaw nodes approve` on first connect.
+You also need a model/LLM configured in OpenClaw for the agent to *use* the node. See [First connection](#first-connection) for device and tool approvals.
 
 ### OpenClaw Talk setup
 
@@ -182,7 +199,7 @@ Merge this into your existing Gateway configuration:
 
 With no model pin, OpenClaw selects the GPT-Live route from its configured credentials. The app's explicit model choices override that selection for a call. Provider-specific voices can be configured on the Gateway. See [OpenClaw's voice authentication documentation](https://docs.openclaw.ai/providers/openai/voice-and-speech).
 
-On iPhone, set the Gateway address and **Gateway token** in Agent settings → Advanced. Start Talk and approve the device's operator/Talk request on the Gateway if prompted. Node-only pairing does not grant voice access. After approval, ClawWatch stores the separate scoped Talk token locally in Keychain; each Watch needs its own approval. **Re-pair voice access** removes that cached Talk token so the next attempt uses the configured Gateway token again.
+The app uses [operator access returned during setup](https://docs.openclaw.ai/gateway/protocol/handshake) when its scopes permit Talk. A raw gateway token is a fallback for manual setup. Each Watch needs its own approval. **Re-pair voice access** clears the cached Talk token and retries with available operator credentials.
 
 ### Custom live-voice server (optional)
 
@@ -223,7 +240,7 @@ cloudflared tunnel run clawwatch
 
 ### In the app
 
-In **Agent settings** (phone; syncs to the watch via iCloud), point the URLs at the public hostnames:
+In **Gateway setup**, enter the gateway address. For a custom voice service, use **Agent settings** for voice URLs.
 
 - Node gateway: `wss://gateway.example.com`
 - Custom voice base URL (optional): `wss://voice.example.com`
@@ -231,9 +248,9 @@ In **Agent settings** (phone; syncs to the watch via iCloud), point the URLs at 
 **No Cloudflare API keys are ever needed in the app** — it just connects to a URL. Two options for auth:
 
 - **Plain tunnel** — Gateway token + device pairing authorize node and Talk connections; the custom server uses its separate `?token=`. Nothing Cloudflare-specific in the app.
-- **Cloudflare Access** (recommended for a public gateway) — generate a Zero Trust *service token* and enter its two values (`CF-Access-Client-Id` / `CF-Access-Client-Secret`) in Agent settings. The app adds them as headers to both the node and voice sockets; the edge rejects anything without them. Leave blank for the plain-tunnel path.
+- **Cloudflare Access** — generate a Zero Trust *service token* and enter its two values (`CF-Access-Client-Id` / `CF-Access-Client-Secret`) in **Gateway setup**. The app adds these headers to secure gateway connections. Leave both blank for a plain tunnel.
 
-Use a **named** tunnel (stable hostname) rather than a quick `trycloudflare.com` URL, since the app syncs the URL to the watch.
+Use a **named** tunnel with a stable hostname so that saved addresses continue to work on the Watch.
 
 ---
 
@@ -286,6 +303,19 @@ python3 Scripts/prepare-testflight-archive.py /path/to/AgentOnDemand.xcarchive
 TDLib's packaged Watch framework declares watchOS 4 even when Xcode links its arm64 binary for watchOS 26. The script raises that framework's metadata to its actual binary minimum, checks it against the Watch app's deployment target, and restores the archive signatures. This prevents App Store Connect validation error 90208. Run it after each archive and before `xcodebuild -exportArchive`; it is safe to rerun.
 
 ---
+
+## Testing gateway setup
+
+Run `python3 Tests/AgentRegression/run.py` on macOS with Xcode installed. It runs AgentCore tests and the pairing, Watch, transport and voice regression checks.
+
+Build an Android debug APK with `bash Scripts/build-android.sh`. The pinned Swift 6.4.1 Android toolchain uses SwiftPM’s native build engine for compatibility with SkipAndroidBridge.
+
+On a fresh, disposable emulator with the debug APK installed, run the navigation check and then the pairing test. Replace `emulator-5554` with the emulator serial from `adb devices`. The navigation check expects Health Connect access to be denied. The pairing test needs Python `websockets` 13 or newer. It uses a loopback fixture, leaves the emulator paired to that fixture, and checks that a cold launch restores chat history without sending a second message.
+
+```bash
+python3 Scripts/test-android-navigation.py --serial emulator-5554
+python3 Scripts/test-android-navigation.py --serial emulator-5554 --gateway
+```
 
 ## Security
 
