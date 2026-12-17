@@ -55,27 +55,33 @@ enum VoiceBackend: String, CaseIterable, Identifiable {
 }
 
 enum TalkModel: String, CaseIterable, Identifiable {
-    case gateway, subscription, api
+    case gateway, subscription, api, local
     var id: String { rawValue }
     var label: String {
         switch self {
         case .gateway: return "Gateway default"
         case .subscription: return "GPT-Live · ChatGPT first"
         case .api: return "GPT-Live · API"
+        case .local: return "Local Nemotron (rc-voice)"
         }
     }
     var modelID: String? {
         switch self {
-        case .gateway: return nil
+        case .gateway, .local: return nil
         case .subscription: return "gpt-live-1-codex"
         case .api: return "gpt-live-1"
         }
     }
+    /// OpenClaw realtime voice provider. Non-OpenAI providers leave agent consults to this app.
+    var provider: String { self == .local ? "rc-voice" : OpenClawTalkRelay.openAIProvider }
+    /// The app reads the agent's consult answers from chat events, which need operator.read.
+    var scopes: [String] { self == .local ? ["operator.talk", "operator.read"] : ["operator.talk"] }
     var explanation: String {
         switch self {
         case .gateway: return "Uses OpenClaw’s configured OpenAI voice defaults."
         case .subscription: return "Uses ChatGPT sign-in on the Gateway first, falling back to an API key if needed."
         case .api: return "Uses an OpenAI Platform API key configured on the Gateway."
+        case .local: return "Uses the rc-voice provider on the Gateway: a local Nemotron engine hears and speaks, and your OpenClaw agent answers. Needs Talk read access, so the Gateway asks you to approve this device again."
         }
     }
 }
@@ -1273,9 +1279,11 @@ final class AppViewModel {
         let cred = voiceCredential()
         let gwId = voiceGatewayIdentity
         let transport = PlatformWebSocket()
-        let relay = OpenClawTalkRelay(agentId: defaultAgentId, model: talkModel.modelID, client: transport) { [weak self] nonce in
+        let selectedModel = talkModel
+        let relay = OpenClawTalkRelay(agentId: defaultAgentId, model: selectedModel.modelID,
+                                      provider: selectedModel.provider, client: transport) { [weak self] nonce in
             guard let self, let cred else { return nil }
-            return self.operatorParameters(nonce: nonce, auth: cred, scopes: ["operator.talk"])
+            return self.operatorParameters(nonce: nonce, auth: cred, scopes: selectedModel.scopes)
         }
         voiceRelay = relay
         relay.onAuthenticated = { [weak self] token in

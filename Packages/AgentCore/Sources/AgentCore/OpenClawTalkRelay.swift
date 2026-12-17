@@ -6,8 +6,16 @@
 import Foundation
 
 /// OpenClaw v4 Talk relay. All methods and callbacks run on the main queue.
-/// The Gateway owns GPT-Live credentials, delegation, and transcript persistence.
+/// With OpenAI (GPT-Live) the Gateway owns credentials, delegation, and transcript
+/// persistence. With any other realtime provider (for example `rc-voice`, the local
+/// Nemotron engine) the Gateway forwards `openclaw_agent_consult` calls to this
+/// client, which starts the agent run, waits for its answer and submits it back.
 public final class OpenClawTalkRelay {
+    public static let openAIProvider = "openai"
+    public static let agentConsultTool = "openclaw_agent_consult"
+    /// How long one agent consult may run before the provider is told it failed.
+    public static let consultTimeout: Double = 120
+
     public struct AudioContract: Equatable {
         public let inputRate: Double
         public let outputRate: Double
@@ -43,6 +51,16 @@ public final class OpenClawTalkRelay {
     private let connectParameters: (String) -> [String: Any]?
     private let agentId: String
     private let model: String?
+    private let provider: String
+    private var sessionKey: String?
+    private struct Consult {
+        let callId: String
+        let timeout: DispatchWorkItem
+    }
+    /// Agent runs started for provider tool calls, by run ID.
+    private var consults: [String: Consult] = [:]
+    /// Tool calls being handled, so a repeated event does not start a second run.
+    private var activeToolCalls: Set<String> = []
     private var pending: [String: Pending] = [:]
     private var startupTimeout: DispatchWorkItem?
     private var sessionId: String?
@@ -65,18 +83,22 @@ public final class OpenClawTalkRelay {
     private var outputTurn: String?
     private var retiredTurns: [String] = []
 
-    public init(agentId: String, model: String?, client: WebSocketTransport,
+    public init(agentId: String, model: String?, provider: String = OpenClawTalkRelay.openAIProvider,
+                client: WebSocketTransport,
                 connectParameters: @escaping (String) -> [String: Any]?) {
         self.agentId = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
         self.model = model
+        let trimmedProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.provider = trimmedProvider.isEmpty ? Self.openAIProvider : trimmedProvider
         self.client = client
         self.connectParameters = connectParameters
     }
 
     #if canImport(Network)
-    public convenience init(agentId: String, model: String?,
+    public convenience init(agentId: String, model: String?, provider: String = OpenClawTalkRelay.openAIProvider,
                             connectParameters: @escaping (String) -> [String: Any]?) {
-        self.init(agentId: agentId, model: model, client: WSClient(), connectParameters: connectParameters)
+        self.init(agentId: agentId, model: model, provider: provider, client: WSClient(),
+                  connectParameters: connectParameters)
     }
     #endif
 
@@ -154,6 +176,9 @@ public final class OpenClawTalkRelay {
         startupTimeout?.cancel(); startupTimeout = nil
         for item in pending.values { item.timeout.cancel() }
         pending.removeAll()
+        for consult in consults.values { consult.timeout.cancel() }
+        consults.removeAll()
+        activeToolCalls.removeAll()
         earlyEvents.removeAll()
         client.close()
         shutdownHold = nil
@@ -228,6 +253,8 @@ public final class OpenClawTalkRelay {
                     self.createSession()
                 }
             }
+        } else if event == "chat", authenticated {
+            handleChat(payload)
         } else if event == "talk.event", authenticated {
             if sessionId == nil, creating {
                 guard earlyEvents.count < 200, earlyEventBytes + text.utf8.count <= 1_000_000 else {
@@ -250,9 +277,13 @@ public final class OpenClawTalkRelay {
             return
         }
         var params: [String: Any] = ["mode": "realtime", "transport": "gateway-relay",
-                                     "brain": "agent-consult", "provider": "openai"]
+                                     "brain": "agent-consult", "provider": provider]
         // Voice history is stable per agent and separate from Telegram chat history.
-        if !agentId.isEmpty { params["sessionKey"] = "agent:\(agentId.lowercased()):clawwatch-voice" }
+        if !agentId.isEmpty {
+            let key = "agent:\(agentId.lowercased()):clawwatch-voice"
+            params["sessionKey"] = key
+            sessionKey = key
+        }
         if let model { params["model"] = model }
         creating = true
         request("talk.session.create", params, timeout: 25) { [weak self] result in
@@ -271,7 +302,11 @@ public final class OpenClawTalkRelay {
                 self.sessionId = id
                 if self.closing { self.closeSession(); return }
                 let selectedModel = payload["model"] as? String ?? ""
-                guard ["gpt-live-1", "gpt-live-1-codex"].contains(selectedModel) else {
+                guard !self.clientRunsConsults || !selectedModel.isEmpty else {
+                    self.fail("The Gateway returned no voice model. Check talk.realtime on the Gateway.")
+                    return
+                }
+                guard self.clientRunsConsults || ["gpt-live-1", "gpt-live-1-codex"].contains(selectedModel) else {
                     self.fail("Choose GPT-Live API or GPT-Live ChatGPT in Voice settings. This client requires a GPT-Live model with Gateway-owned agent delegation.")
                     return
                 }
@@ -324,8 +359,20 @@ public final class OpenClawTalkRelay {
                 onTranscript?(role, String(text.suffix(4000)))
             }
         case "toolCall":
-            // GPT-Live delegates on the Gateway. Never run arbitrary provider tools locally.
-            fail("This Gateway requested client-owned voice tools. Select a GPT-Live model and update OpenClaw.")
+            guard clientRunsConsults else {
+                // GPT-Live delegates on the Gateway. Never run arbitrary provider tools locally.
+                fail("This Gateway requested client-owned voice tools. Select a GPT-Live model and update OpenClaw.")
+                return
+            }
+            guard ready, let callId = payload["callId"] as? String, !callId.isEmpty,
+                  !activeToolCalls.contains(callId) else { return }
+            activeToolCalls.insert(callId)
+            // Only the agent consult runs here; nothing else a provider asks for is executed locally.
+            guard payload["name"] as? String == Self.agentConsultTool else {
+                submitToolResult(callId, ["error": "This client only runs \(Self.agentConsultTool)."])
+                return
+            }
+            runConsult(callId: callId, args: payload["args"] as? [String: Any] ?? [:])
         case "error":
             let message = String((payload["message"] as? String ?? "OpenClaw voice failed.").prefix(700))
             // Provider warnings can be recoverable; a terminal provider also sends close.
@@ -337,6 +384,83 @@ public final class OpenClawTalkRelay {
             callback?()
         default: break
         }
+    }
+
+    /// Providers other than OpenAI leave the agent consult to the client.
+    private var clientRunsConsults: Bool { provider != Self.openAIProvider }
+
+    private func runConsult(callId: String, args: [String: Any]) {
+        guard let sessionId, let sessionKey else {
+            submitToolResult(callId, ["error": "Choose an OpenClaw agent in Agent settings."])
+            return
+        }
+        guard consults.count < 8 else {
+            submitToolResult(callId, ["error": "Too many agent requests are already running."])
+            return
+        }
+        let params: [String: Any] = ["sessionKey": sessionKey, "callId": callId, "name": Self.agentConsultTool,
+                                     "args": args, "relaySessionId": sessionId]
+        request("talk.client.toolCall", params, timeout: 60) { [weak self] result in
+            guard let self, !self.closing, !self.closed else { return }
+            switch result {
+            case .failure(let error):
+                self.submitToolResult(callId, ["error": error.message])
+            case .success(let started):
+                guard let runId = started["runId"] as? String, !runId.isEmpty else {
+                    self.submitToolResult(callId, ["error": "OpenClaw did not start the agent run."])
+                    return
+                }
+                let timeout = DispatchWorkItem { [weak self] in
+                    self?.finishConsult(runId: runId, result: ["error": "The agent did not answer in time."])
+                }
+                self.consults[runId] = Consult(callId: callId, timeout: timeout)
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.consultTimeout, execute: timeout)
+            }
+        }
+    }
+
+    private func handleChat(_ payload: [String: Any]) {
+        guard !closing, !closed, let runId = payload["runId"] as? String, consults[runId] != nil else { return }
+        switch payload["state"] as? String {
+        case "final":
+            let text = Self.messageText(payload["message"])
+            finishConsult(runId: runId, result: text.isEmpty ? ["error": "OpenClaw finished with no text."]
+                                                             : ["result": text])
+        case "error":
+            let message = (payload["errorMessage"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            finishConsult(runId: runId, result: ["error": String((message ?? "The agent run failed.").prefix(700))])
+        case "aborted":
+            finishConsult(runId: runId, result: ["error": "The agent run was stopped."])
+        default:
+            break
+        }
+    }
+
+    private func finishConsult(runId: String, result: [String: Any]) {
+        guard let consult = consults.removeValue(forKey: runId) else { return }
+        consult.timeout.cancel()
+        submitToolResult(consult.callId, result)
+    }
+
+    private func submitToolResult(_ callId: String, _ result: [String: Any]) {
+        activeToolCalls.remove(callId)
+        guard !closing, !closed, let sessionId else { return }
+        request("talk.session.submitToolResult", ["sessionId": sessionId, "callId": callId, "result": result],
+                timeout: 15) { [weak self] outcome in
+            guard let self, !self.closing else { return }
+            if case .failure(let error) = outcome { self.onNotice?(error.message) }
+        }
+    }
+
+    /// Text of an assistant chat message: a string, or its text content parts.
+    static func messageText(_ message: Any?) -> String {
+        if let text = message as? String { return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(8000)) }
+        guard let message = message as? [String: Any] else { return "" }
+        if let text = message["text"] as? String { return messageText(text) }
+        let parts = (message["content"] as? [[String: Any]] ?? []).compactMap { part -> String? in
+            part["type"] as? String == "text" ? part["text"] as? String : nil
+        }
+        return messageText(parts.joined(separator: "\n\n"))
     }
 
     private func retire(_ turn: String) {

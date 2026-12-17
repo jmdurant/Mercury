@@ -448,8 +448,9 @@ final class OpenClawNodeService: NSObject {
         KeychainService.delete(key: "ocTalkDeviceToken")
     }
 
-    func voiceConnectParameters(nonce: String, credential: String, authField: String) -> [String: Any]? {
-        operatorParameters(nonce: nonce, credential: credential, authField: authField, scopes: ["operator.talk"])
+    func voiceConnectParameters(nonce: String, credential: String, authField: String,
+                                scopes: [String] = ["operator.talk"]) -> [String: Any]? {
+        operatorParameters(nonce: nonce, credential: credential, authField: authField, scopes: scopes)
     }
 
     private func operatorParameters(nonce: String, credential: String, authField: String, scopes: [String]) -> [String: Any]? {

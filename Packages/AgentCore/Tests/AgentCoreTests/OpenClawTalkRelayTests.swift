@@ -45,11 +45,11 @@ final class MockWebSocketTransport: WebSocketTransport {
         reply(method: "connect", payload: ["auth": ["deviceToken": "scoped-voice-token"]])
     }
 
-    func createSession(model: String = "gpt-live-1", inputRate: Int = 24000) {
+    func createSession(model: String = "gpt-live-1", inputRate: Int = 24000, provider: String = "openai") {
         reply(method: "talk.session.create", payload: [
             "sessionId": "relay-1",
             "model": model,
-            "provider": "openai",
+            "provider": provider,
             "audio": [
                 "inputEncoding": "pcm16",
                 "inputSampleRateHz": inputRate,
@@ -160,6 +160,105 @@ final class OpenClawTalkRelayTests: XCTestCase {
             XCTAssertTrue(rejected)
             ws.reply(method: "talk.session.close", payload: ["ok": true])
         }
+    }
+
+    func testOpenAIProviderRefusesClientToolCalls() {
+        let ws = MockWebSocketTransport()
+        let relay = OpenClawTalkRelay(agentId: "main", model: nil, client: ws) { _ in [:] }
+        var failed = ""
+        relay.onError = { failed = $0 }
+        relay.start { _ in }
+        ws.authenticate()
+        XCTAssertEqual((ws.sent.last?["params"] as? [String: Any])?["provider"] as? String, "openai")
+        ws.createSession()
+        ws.talkEvent("ready")
+        ws.talkEvent("toolCall", extra: ["callId": "c1", "name": "openclaw_agent_consult", "args": ["question": "hi"]])
+        XCTAssertTrue(failed.contains("client-owned voice tools"))
+        XCTAssertFalse(ws.sent.contains { $0["method"] as? String == "talk.client.toolCall" })
+    }
+
+    func testLocalProviderRunsAgentConsultAndSubmitsAnswer() {
+        let ws = MockWebSocketTransport()
+        let relay = OpenClawTalkRelay(agentId: "main", model: nil, provider: "rc-voice", client: ws) { _ in [:] }
+        var contractModel = ""
+        var errors: [String] = []
+        relay.onReady = { contractModel = $0.model }
+        relay.onError = { errors.append($0) }
+        relay.start { _ in }
+        ws.authenticate()
+        XCTAssertEqual((ws.sent.last?["params"] as? [String: Any])?["provider"] as? String, "rc-voice")
+        ws.createSession(model: "nemotron-voicechat-11b", provider: "rc-voice")
+        ws.talkEvent("ready")
+        XCTAssertEqual(contractModel, "nemotron-voicechat-11b", "Local providers are not limited to GPT-Live models")
+
+        ws.talkEvent("toolCall", extra: ["callId": "talk-1", "name": "openclaw_agent_consult",
+                                         "args": ["question": "weather today", "responseStyle": "spoken"]])
+        ws.talkEvent("toolCall", extra: ["callId": "talk-1", "name": "openclaw_agent_consult",
+                                         "args": ["question": "weather today"]])
+        let starts = ws.sent.filter { $0["method"] as? String == "talk.client.toolCall" }
+        XCTAssertEqual(starts.count, 1, "A repeated tool call event must not start a second run")
+        let params = starts[0]["params"] as? [String: Any]
+        XCTAssertEqual(params?["sessionKey"] as? String, "agent:main:clawwatch-voice")
+        XCTAssertEqual(params?["relaySessionId"] as? String, "relay-1")
+        XCTAssertEqual(params?["callId"] as? String, "talk-1")
+        XCTAssertEqual((params?["args"] as? [String: Any])?["question"] as? String, "weather today")
+        ws.reply(method: "talk.client.toolCall", payload: ["runId": "run-7", "idempotencyKey": "k",
+                                                           "agentId": "main", "agentSessionKey": "agent:main:clawwatch-voice"])
+
+        // Other runs and progress events do not answer the call.
+        ws.deliver(["type": "event", "event": "chat", "payload": ["runId": "run-other", "state": "final",
+                    "message": ["content": [["type": "text", "text": "not this one"]]]]])
+        ws.deliver(["type": "event", "event": "chat", "payload": ["runId": "run-7", "state": "delta",
+                    "message": ["content": [["type": "text", "text": "Let me check"]]]]])
+        XCTAssertFalse(ws.sent.contains { $0["method"] as? String == "talk.session.submitToolResult" })
+
+        ws.deliver(["type": "event", "event": "chat", "payload": ["runId": "run-7", "state": "final",
+                    "message": ["role": "assistant", "content": [["type": "text", "text": "Sunny and 44 degrees."]]]]])
+        let submit = ws.sent.last
+        XCTAssertEqual(submit?["method"] as? String, "talk.session.submitToolResult")
+        let submitted = submit?["params"] as? [String: Any]
+        XCTAssertEqual(submitted?["sessionId"] as? String, "relay-1")
+        XCTAssertEqual(submitted?["callId"] as? String, "talk-1")
+        XCTAssertEqual((submitted?["result"] as? [String: Any])?["result"] as? String, "Sunny and 44 degrees.")
+        XCTAssertTrue(errors.isEmpty)
+    }
+
+    func testLocalProviderReportsFailedRunsAndRefusesOtherTools() {
+        let ws = MockWebSocketTransport()
+        let relay = OpenClawTalkRelay(agentId: "main", model: nil, provider: "rc-voice", client: ws) { _ in [:] }
+        relay.start { _ in }
+        ws.authenticate()
+        ws.createSession(model: "nemotron-voicechat-11b", provider: "rc-voice")
+        ws.talkEvent("ready")
+
+        ws.talkEvent("toolCall", extra: ["callId": "x", "name": "shell_exec", "args": ["cmd": "ls"]])
+        XCTAssertFalse(ws.sent.contains { $0["method"] as? String == "talk.client.toolCall" })
+        let refused = ws.sent.last?["params"] as? [String: Any]
+        XCTAssertEqual(refused?["callId"] as? String, "x")
+        XCTAssertNotNil((refused?["result"] as? [String: Any])?["error"])
+
+        ws.talkEvent("toolCall", extra: ["callId": "c2", "name": "openclaw_agent_consult", "args": ["question": "q"]])
+        ws.reply(method: "talk.client.toolCall", payload: ["runId": "run-9"])
+        ws.deliver(["type": "event", "event": "chat", "payload": ["runId": "run-9", "state": "error",
+                                                                  "errorMessage": "model offline"]])
+        let failed = ws.sent.last?["params"] as? [String: Any]
+        XCTAssertEqual(failed?["callId"] as? String, "c2")
+        XCTAssertEqual((failed?["result"] as? [String: Any])?["error"] as? String, "model offline")
+
+        ws.talkEvent("toolCall", extra: ["callId": "c3", "name": "openclaw_agent_consult", "args": ["question": "q"]])
+        ws.reply(method: "talk.client.toolCall", payload: [:], error: "agent busy")
+        let rejected = ws.sent.last?["params"] as? [String: Any]
+        XCTAssertEqual(rejected?["callId"] as? String, "c3")
+        XCTAssertEqual((rejected?["result"] as? [String: Any])?["error"] as? String, "agent busy")
+    }
+
+    func testMessageText() {
+        XCTAssertEqual(OpenClawTalkRelay.messageText(" hi "), "hi")
+        XCTAssertEqual(OpenClawTalkRelay.messageText(["text": "plain"]), "plain")
+        XCTAssertEqual(OpenClawTalkRelay.messageText(["content": [["type": "text", "text": "a"],
+                                                                  ["type": "toolCall", "name": "x"],
+                                                                  ["type": "text", "text": "b"]]]), "a\n\nb")
+        XCTAssertEqual(OpenClawTalkRelay.messageText(nil), "")
     }
 
     func testUploadBackpressureFailsCleanly() {

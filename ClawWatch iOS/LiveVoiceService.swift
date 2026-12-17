@@ -47,27 +47,37 @@ final class LiveVoiceService: NSObject {
         var label: String { self == .openClaw ? "OpenClaw Talk" : "Custom voice server" }
     }
     enum TalkModel: String, CaseIterable, Identifiable {
-        case gateway, subscription, api
+        case gateway, subscription, api, local
         var id: String { rawValue }
         var label: String {
             switch self {
             case .gateway: return "Gateway default"
             case .subscription: return "GPT-Live · ChatGPT first"
             case .api: return "GPT-Live · API"
+            case .local: return "Local Nemotron (rc-voice)"
             }
         }
         var modelID: String? {
             switch self {
-            case .gateway: return nil
+            case .gateway, .local: return nil
             case .subscription: return "gpt-live-1-codex"
             case .api: return "gpt-live-1"
             }
+        }
+        /// OpenClaw realtime voice provider. Non-OpenAI providers leave agent consults to this app.
+        var provider: String {
+            self == .local ? "rc-voice" : OpenClawTalkRelay.openAIProvider
+        }
+        /// The app reads the agent's consult answers from chat events, which need operator.read.
+        var scopes: [String] {
+            self == .local ? ["operator.talk", "operator.read"] : ["operator.talk"]
         }
         var explanation: String {
             switch self {
             case .gateway: return "Uses OpenClaw’s OpenAI voice settings. With no model set, an API key takes precedence over ChatGPT sign-in."
             case .subscription: return "Uses ChatGPT sign-in on the Gateway first. OpenClaw may fall back to a paid API key when sign-in is unavailable; account access is required."
             case .api: return "Uses an OpenAI Platform API key configured on the Gateway. API usage is billed separately."
+            case .local: return "Uses the rc-voice provider on the Gateway: a local Nemotron engine hears and speaks, and your OpenClaw agent answers. Phone calls on that engine take priority. Needs Talk read access, so the Gateway asks you to approve this device again."
             }
         }
     }
@@ -491,9 +501,12 @@ final class LiveVoiceService: NSObject {
         let node = OpenClawNodeService.shared
         let credential = node.voiceCredential()
         let gatewayIdentity = node.voiceGatewayIdentity
-        let connection = OpenClawTalkRelay(agentId: activeAgentId, model: talkModel.modelID) { nonce in
+        let selectedModel = talkModel
+        let connection = OpenClawTalkRelay(agentId: activeAgentId, model: selectedModel.modelID,
+                                           provider: selectedModel.provider) { nonce in
             guard let credential else { return nil }
-            return node.voiceConnectParameters(nonce: nonce, credential: credential.value, authField: credential.field)
+            return node.voiceConnectParameters(nonce: nonce, credential: credential.value, authField: credential.field,
+                                               scopes: selectedModel.scopes)
         }
         relay = connection
         connection.onAuthenticated = { token in node.saveVoiceToken(token, gatewayIdentity: gatewayIdentity) }
