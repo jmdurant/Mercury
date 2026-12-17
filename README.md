@@ -128,7 +128,9 @@ OpenClaw Talk streams 24 kHz PCM16 audio through the Gateway WebSocket. OpenClaw
 
 The conversation model can follow the Gateway settings, explicitly use **GPT-Live · ChatGPT first** (`gpt-live-1-codex`), or use **GPT-Live · API** (`gpt-live-1`). The ChatGPT route can fall back to paid API authentication when OAuth is unavailable. Gateway defaults prefer an available configured Platform credential over ChatGPT sign-in. Account/model access remains subject to the Gateway's provider configuration.
 
-Native Talk stays connected until you end it by default. Optional auto-stop has its own setting, so the custom server's previous silence timeout does not cut off a new GPT-Live conversation. The client currently supports these two GPT-Live models; an older GA Realtime model selected on the Gateway produces an actionable error instead of starting a call without agent-tool support.
+**Local Nemotron (rc-voice)** uses a self-hosted realtime voice provider, `rc-voice`, registered on the Gateway by an OpenClaw plugin. A local Nemotron VoiceChat engine hears and speaks, and the OpenClaw agent answers. With this provider the Gateway leaves the agent consult to the client. The app runs `openclaw_agent_consult` itself: it starts the run with `talk.client.toolCall`, waits for the run's final chat message (up to 120 seconds) and returns the answer with `talk.session.submitToolResult`. Other provider tool calls are refused. This option also requests `operator.read` to receive chat events, so the Gateway asks you to approve the device again the first time you use it.
+
+Native Talk stays connected until you end it by default. Optional auto-stop has its own setting, so the custom server's previous silence timeout does not cut off a new GPT-Live conversation. With the OpenAI provider the client supports these two GPT-Live models; an older GA Realtime model selected on the Gateway produces an actionable error instead of starting a call without agent-tool support.
 
 Both devices use Gateway relay over WebSocket, including through Cloudflare. This is separate from upstream OpenClaw's direct-UDP Watch media implementation. Start calls with the app visible. Physical-device audio, cellular handoff, and wrist-down operation still need validation. System PTT transmission remains available; background reception requires server APNs integration and is not provided by this relay.
 
@@ -196,6 +198,8 @@ Merge this into your existing Gateway configuration:
   }
 }
 ```
+
+For **Local Nemotron (rc-voice)**, install the rc-voice OpenClaw plugin on the Gateway and set `talk.realtime` to `{"provider": "rc-voice", "transport": "gateway-relay", "brain": "agent-consult"}`. The plugin needs a reachable rc-voice daemon. Watches without Tailscale need a Gateway URL they can reach directly, such as a Cloudflare Tunnel. If the tunnel reaches the Gateway through a local proxy, list that proxy in `gateway.trustedProxies` so the Gateway treats tunnel clients as remote.
 
 With no model pin, OpenClaw selects the GPT-Live route from its configured credentials. The app's explicit model choices override that selection for a call. Provider-specific voices can be configured on the Gateway. See [OpenClaw's voice authentication documentation](https://docs.openclaw.ai/providers/openai/voice-and-speech).
 
