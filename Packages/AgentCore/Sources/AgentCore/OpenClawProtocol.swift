@@ -127,6 +127,15 @@ public enum OpenClawSigning {
             .replacingOccurrences(of: "=", with: "")
     }
 
+    /// Platform and device family as OpenClaw signs them: trimmed, with ASCII
+    /// capitals lowered (`normalizeDeviceMetadataForAuth`). The connect frame
+    /// still carries the original spelling, for example "iPhone".
+    public static func normalizedMetadata(_ value: String) -> String {
+        String(String.UnicodeScalarView(value.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.map {
+            ("A"..."Z").contains($0) ? Unicode.Scalar($0.value + 32)! : $0
+        }))
+    }
+
     /// v3 signature payload, byte-identical to OpenClaw's `buildDeviceAuthPayloadV3`.
     public static func v3Payload(
         deviceId: String,
@@ -142,7 +151,8 @@ public enum OpenClawSigning {
     ) -> String {
         [
             "v3", deviceId, clientId, mode, role, scopes.joined(separator: ","),
-            String(signedAtMs), credential, nonce, platform, deviceFamily,
+            String(signedAtMs), credential, nonce,
+            normalizedMetadata(platform), normalizedMetadata(deviceFamily),
         ].joined(separator: "|")
     }
 }

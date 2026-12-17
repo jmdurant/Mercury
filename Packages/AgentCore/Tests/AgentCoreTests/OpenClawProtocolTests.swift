@@ -95,4 +95,13 @@ final class OpenClawProtocolTests: XCTestCase {
         XCTAssertFalse(OpenClawSigning.base64url(sig).contains("/"))
         XCTAssertFalse(OpenClawSigning.base64url(sig).contains("="))
     }
+
+    func testV3PayloadSignsNormalizedPlatformAndFamily() {
+        let payload = OpenClawSigning.v3Payload(
+            deviceId: "dev", clientId: "openclaw-ios", mode: "node", role: "node",
+            scopes: [], signedAtMs: 1, credential: "T", nonce: "n",
+            platform: " iOS ", deviceFamily: "iPhone")
+        XCTAssertEqual(payload, "v3|dev|openclaw-ios|node|node||1|T|n|ios|iphone")
+        XCTAssertEqual(OpenClawSigning.normalizedMetadata("Ünï iPad"), "Ünï ipad")
+    }
 }

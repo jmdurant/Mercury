@@ -298,7 +298,15 @@ final class OpenClawNodeService: NSObject {
         set { UserDefaults.standard.set(newValue, forKey: "ocAutoConnect") }
     }
 
+    // On iPhone the node connection identifies as the official iOS client, so
+    // a setup code's bootstrap also hands off the operator grant Talk and chat
+    // use. OpenClaw only does that handoff for openclaw-ios with an iPhone,
+    // iPad or iOS device family; a node-host client gets the node token alone.
+    #if os(watchOS)
     private let clientId = "node-host"
+    #else
+    private let clientId = "openclaw-ios"
+    #endif
     private let operatorClientId = "openclaw-ios"   // official iOS client id
     private let protocolVersion = 4
     private let commands = [
@@ -387,7 +395,7 @@ final class OpenClawNodeService: NSObject {
     private let defaultDisplayName = "AgentOnDemand Watch"
     #else
     private let platformName = "ios"
-    private let deviceFamilyName = "phone"
+    private let deviceFamilyName = "iPhone"
     private let defaultDisplayName = "AgentOnDemand iPhone"
     #endif
 

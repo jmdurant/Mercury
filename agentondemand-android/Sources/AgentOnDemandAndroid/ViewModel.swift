@@ -150,10 +150,12 @@ final class AppViewModel {
 
     // MARK: - Private Transport & Protocol State
     private let protocolVersion = 4
-    private let clientId = "node-host"
+    // The node connection identifies as the official Android client so a setup
+    // code's bootstrap also hands off the operator grant (see the iOS node).
+    private let clientId = "openclaw-android"
     private let operatorClientId = "openclaw-android"
     private let platformName = "android"
-    private let deviceFamilyName = "phone"
+    private let deviceFamilyName = "android"
     private let nodeCommands = [
         "battery.get", "location.get", "health.snapshot", "device.info",
         "heart.get", "steps.get", "sleep.get", "calendar.get", "system.notify",
