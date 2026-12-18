@@ -18,10 +18,13 @@
 	     Per WKExtendedRuntimeSession.h the session type comes from
 	     WKBackgroundModes; "self-care" is a foreground session type that
 	     keeps the app running while frontmost, so a wrist-lowered send
-	     completes instead of waiting for the next wrist raise. -->
+	     completes instead of waiting for the next wrist raise.
+	     "voip" lets Talk run as a CallKit call: watchOS only allows the
+	     Talk WebSocket during a call (TN3135). -->
 	<key>WKBackgroundModes</key>
 	<array>
 		<string>self-care</string>
+		<string>voip</string>
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>

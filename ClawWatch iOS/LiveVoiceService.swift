@@ -9,6 +9,9 @@
 import Foundation
 import AVFoundation
 import AgentCore
+#if os(watchOS)
+import CallKit
+#endif
 
 /// Optional Cloudflare Access service-token headers for sockets that sit
 /// behind a Cloudflare Tunnel + Access. Credentials sync from the phone via
@@ -369,6 +372,8 @@ final class LiveVoiceService: NSObject {
     // Keeps the app running when the wrist drops so the live session survives
     // (chained self-care extended runtime sessions — same keeper PTT uses).
     private let runtimeSession = PTTRuntimeSession()
+    // watchOS only allows the Talk WebSocket during a CallKit call (TN3135).
+    private let talkCall = WatchTalkCall()
     #endif
 
     // MARK: - Lifecycle
@@ -453,12 +458,23 @@ final class LiveVoiceService: NSObject {
         requestMicrophoneAccess { [weak self] granted in
             guard let self, self.state == .connecting, self.captureGeneration == generation else { return }
             guard granted else { self.fail("Allow microphone access for AgentOnDemand in Settings, then try again."); return }
+            #if os(watchOS)
+            self.talkCall.onEnded = { [weak self] in self?.stop() }
+            self.talkCall.begin(activated: { [weak self] in
+                guard let self, self.state == .connecting, self.captureGeneration == generation else { return }
+                self.openVoiceConnection()
+            }, failed: { [weak self] reason in
+                guard let self, self.state == .connecting, self.captureGeneration == generation else { return }
+                self.fail(reason)
+            })
+            #else
             do {
                 try self.configureSession()
                 self.openVoiceConnection()
             } catch {
                 self.fail("Voice audio setup failed: \(error.localizedDescription)")
             }
+            #endif
         }
     }
 
@@ -487,11 +503,23 @@ final class LiveVoiceService: NSObject {
         ws?.close(); ws = nil
         relay?.close(); relay = nil
         // PushToTalk owns activation/deactivation of its audio session.
+        #if os(watchOS)
+        // CallKit deactivates the audio session when the call ends.
+        talkCall.end()
+        runtimeSession.stop()
+        #else
         if !usesPTTAudioSession {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
+        #endif
+    }
+
+    private func callConnected() {
         #if os(watchOS)
-        runtimeSession.stop()
+        talkCall.connected()
+        // The watch may only open the operator socket during the call: load agents now.
+        let node = OpenClawNodeService.shared
+        if node.agents.isEmpty && node.status == .connected { node.fetchAgents() }
         #endif
     }
 
@@ -596,6 +624,7 @@ final class LiveVoiceService: NSObject {
                 self.activeModel = contract.model
                 self.lastActivityAt = Date()
                 self.state = .live
+                self.callConnected()
             } catch { self.fail("Voice capture failed: \(error.localizedDescription)") }
         }
         connection.onAudio = { [weak self, weak connection] data in
@@ -768,6 +797,7 @@ final class LiveVoiceService: NSObject {
                 if !self.usesPTTAudioSession || self.pttAudioActive { try self.startCapture() }
                 self.lastActivityAt = Date()
                 self.state = .live
+                self.callConnected()
             } catch {
                 self.fail("Voice capture failed: \(error)")
             }
@@ -884,3 +914,97 @@ final class LiveVoiceService: NSObject {
         return buffer
     }
 }
+
+#if os(watchOS)
+/// An outgoing CallKit call that brackets a Talk session on the watch. watchOS
+/// only lets an app open low-level connections (the Talk WebSocket) while it
+/// runs a CallKit call, so Talk connects once CallKit activates the audio session.
+final class WatchTalkCall: NSObject, CXProviderDelegate {
+    private let provider: CXProvider
+    private let controller = CXCallController()
+    private var callUUID: UUID?
+    private var onActivated: (() -> Void)?
+    private var onFailed: ((String) -> Void)?
+    /// The system or the user ended the call (not a call to end()).
+    var onEnded: (() -> Void)?
+
+    override init() {
+        let configuration = CXProviderConfiguration()
+        configuration.supportedHandleTypes = [.generic]
+        provider = CXProvider(configuration: configuration)
+        super.init()
+        provider.setDelegate(self, queue: .main)
+    }
+
+    func begin(activated: @escaping () -> Void, failed: @escaping (String) -> Void) {
+        end()
+        let uuid = UUID()
+        callUUID = uuid
+        onActivated = activated
+        onFailed = failed
+        let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .generic, value: "OpenClaw Talk"))
+        controller.request(CXTransaction(action: action)) { [weak self] error in
+            guard let error else { return }
+            DispatchQueue.main.async {
+                guard let self, self.callUUID == uuid else { return }
+                let failed = self.onFailed
+                self.clear()
+                failed?("Could not start the Talk call: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func connected() {
+        guard let uuid = callUUID else { return }
+        provider.reportOutgoingCall(with: uuid, connectedAt: nil)
+    }
+
+    func end() {
+        guard let uuid = callUUID else { return }
+        clear()
+        controller.request(CXTransaction(action: CXEndCallAction(call: uuid))) { _ in }
+    }
+
+    private func clear() {
+        callUUID = nil
+        onActivated = nil
+        onFailed = nil
+    }
+
+    func providerDidReset(_ provider: CXProvider) {
+        guard callUUID != nil else { return }
+        clear()
+        onEnded?()
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+        guard action.callUUID == callUUID else { action.fail(); return }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat)
+            provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: nil)
+            action.fulfill()
+        } catch {
+            action.fail()
+            let failed = onFailed
+            clear()
+            failed?("Voice audio setup failed: \(error.localizedDescription)")
+        }
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+        action.fulfill()
+        // end() clears callUUID first, so only a call ended elsewhere reports back.
+        guard action.callUUID == callUUID else { return }
+        clear()
+        onEnded?()
+    }
+
+    func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+        let activated = onActivated
+        onActivated = nil
+        activated?()
+    }
+
+    func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {}
+}
+#endif

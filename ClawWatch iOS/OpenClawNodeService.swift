@@ -196,6 +196,12 @@ final class OpenClawNodeService: NSObject {
     var controlURL: URL? { ChatPrivacy.dashboard(activeURL) }
 
     func openChat(agentID: String) {
+        #if os(watchOS)
+        // Chat runs over a WebSocket, which watchOS only allows during a call,
+        // and the watch's voice-node grant has no write access.
+        chat.fail("OpenClaw chat isn't available on a standalone watch yet. Use Talk.")
+        return
+        #endif
         guard status == .connected, let target = activeURL else {
             chat.fail("Connect to your gateway to open chat.")
             return
@@ -314,19 +320,29 @@ final class OpenClawNodeService: NSObject {
         set { UserDefaults.standard.set(newValue, forKey: "ocAutoConnect") }
     }
 
-    // The node connection identifies as the official iOS client, so a setup
-    // code's bootstrap also hands off the operator grant Talk and chat use.
-    // OpenClaw only does that handoff for openclaw-ios with an iOS-family
-    // platform and device family; a node-host client gets the node token alone,
-    // and there is no watch handoff, so the standalone watch presents as iOS too.
+    #if os(watchOS)
+    // A standalone watch pairs over OpenClaw's HTTPS watch transport, which only
+    // accepts the canonical watch identity; a voice-node setup code hands it the
+    // read and Talk operator grant (see OpenClawWatchHTTP).
+    private let clientId = OpenClawWatchHTTP.clientId
+    private let operatorClientId = OpenClawWatchHTTP.clientId
+    #else
+    // The phone identifies as the official iOS client, so a setup code's
+    // bootstrap also hands off the operator grant Talk and chat use. OpenClaw
+    // only does that handoff for openclaw-ios with an iOS-family platform and
+    // device family.
     private let clientId = "openclaw-ios"
     private let operatorClientId = "openclaw-ios"   // official iOS client id
+    #endif
     private let protocolVersion = 4
     #if os(iOS)
     private static let actionKinds = DeviceAction.Kind.iPhone
     #else
     private static let actionKinds = DeviceAction.Kind.common
     #endif
+    #if os(watchOS)
+    private let commands = OpenClawWatchHTTP.commands
+    #else
     private let commands = [
         "health.snapshot", "location.get", "battery.get", "device.info",
         "heart.get", "steps.get", "sleep.get", "workout.get",
@@ -334,6 +350,7 @@ final class OpenClawNodeService: NSObject {
         // relayed to the watch over WatchConnectivity (watch-exclusive sensors)
         "watch.heart", "watch.temp", "watch.o2", "watch.rings", "watch.health",
     ] + OpenClawNodeService.actionKinds.map(\.rawValue)
+    #endif
 
     private var ws: WSClient?
 
@@ -377,6 +394,7 @@ final class OpenClawNodeService: NSObject {
             guard let self, self.shouldReconnect, self.connectionGeneration == generation else { return }
             self.retryWork = nil
             self.ws?.close(); self.ws = nil
+            self.cancelWatchHTTP()
             self.discoveredEndpoint = nil
             self.dial()
         }
@@ -388,6 +406,7 @@ final class OpenClawNodeService: NSObject {
         guard shouldReconnect else { return }
         connectTimeoutWork?.cancel(); connectTimeoutWork = nil
         ws?.close(); ws = nil
+        cancelWatchHTTP()
         closeOperator()
         chat.fail("Gateway disconnected. Reconnect to check history.")
         status = .error
@@ -408,10 +427,9 @@ final class OpenClawNodeService: NSObject {
     private let locationManager = CLLocationManager()
 
     #if os(watchOS)
-    // Gateway identity (see clientId). The watch reports watchOS to agents
-    // through localPlatform.
-    private let platformName = "ios"
-    private let deviceFamilyName = "ios"
+    // Gateway identity (see clientId).
+    private let platformName = OpenClawWatchHTTP.platform
+    private let deviceFamilyName = OpenClawWatchHTTP.deviceFamily
     private let localPlatform = "watchos"
     private let defaultDisplayName = "AgentOnDemand Watch"
     #else
@@ -549,6 +567,7 @@ final class OpenClawNodeService: NSObject {
         retryWork?.cancel(); retryWork = nil
         connectTimeoutWork?.cancel(); connectTimeoutWork = nil
         ws?.close(); ws = nil
+        cancelWatchHTTP()
         closeOperator()
         shouldReconnect = true
         if !hasLocalRoute && hasGateway {
@@ -618,6 +637,7 @@ final class OpenClawNodeService: NSObject {
         retryWork?.cancel(); retryWork = nil
         connectTimeoutWork?.cancel(); connectTimeoutWork = nil
         ws?.close(); ws = nil
+        cancelWatchHTTP()
         closeOperator()
         discoveredEndpoint = nil
         reconnectAttempts = 0
@@ -649,6 +669,19 @@ final class OpenClawNodeService: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: timeout)
         connectedViaRemote = false
         bootstrapping = false
+
+        #if os(watchOS)
+        // watchOS blocks WebSockets and Bonjour outside a call (TN3135), so the
+        // watch node uses HTTPS, preferring the tunnel over a private LAN address.
+        if let lan, let host = lan.host, Self.isPrivateLANHost(host), let remote {
+            connectedViaRemote = true
+            openWatchHTTP(url: remote)
+        } else if let url = lan ?? remote {
+            connectedViaRemote = lan == nil
+            openWatchHTTP(url: url)
+        }
+        return
+        #endif
 
         // Already hold a live LAN Bonjour endpoint → use it (fast home path).
         if discoveredEndpoint != nil, let lan {
@@ -761,6 +794,7 @@ final class OpenClawNodeService: NSObject {
         connectTimeoutWork?.cancel(); connectTimeoutWork = nil
         ws?.close()
         ws = nil
+        cancelWatchHTTP()
         closeOperator()
         status = .idle
     }
@@ -816,7 +850,9 @@ final class OpenClawNodeService: NSObject {
                 sendConnect(nonce: nonce)
             } else if event == "node.invoke.request", status == .connected,
                       let payload = obj["payload"] as? [String: Any] {
-                handleInvoke(payload)
+                handleInvoke(payload) { [weak self] params in
+                    self?.send(type: "req", body: ["id": UUID().uuidString, "method": "node.invoke.result", "params": params])
+                }
             }
         } else if type == "res", let id = obj["id"] as? String, id == "connect", status == .connecting {
             connectTimeoutWork?.cancel(); connectTimeoutWork = nil
@@ -1010,7 +1046,7 @@ final class OpenClawNodeService: NSObject {
 
     // MARK: - Invoke handling
 
-    private func handleInvoke(_ payload: [String: Any]) {
+    private func handleInvoke(_ payload: [String: Any], reply: @escaping ([String: Any]) -> Void) {
         guard let id = payload["id"] as? String,
               let nodeId = payload["nodeId"] as? String,
               let command = payload["command"] as? String else { return }
@@ -1036,7 +1072,7 @@ final class OpenClawNodeService: NSObject {
             }
             guard self.connectionGeneration == generation, self.status == .connected else { return }
             let params = Self.invocationResult(id: id, nodeId: nodeId, result: result)
-            send(type: "req", body: ["id": UUID().uuidString, "method": "node.invoke.result", "params": params])
+            reply(params)
         }
     }
 
@@ -1109,6 +1145,10 @@ final class OpenClawNodeService: NSObject {
             let text = params["text"] as? String ?? "Notification from your agent"
             AgentAlertService.raise(text, critical: params["critical"] as? Bool ?? false)
             return ["ok": true]
+        case "device.status":
+            var status: [String: Any] = ["platform": localPlatform, "app": "AgentOnDemand"]
+            if let battery = StatusDataService.buildBatteryStatus() { status["battery"] = battery }
+            return status
         case "device.info":
             return ["platform": localPlatform, "app": "AgentOnDemand", "session": AutoResponderStore.sessionId]
         default:
@@ -1125,6 +1165,139 @@ final class OpenClawNodeService: NSObject {
             return ["error": "unsupported command \(command)", "code": "UNSUPPORTED_COMMAND"]
         }
     }
+
+    // MARK: - Watch HTTPS node
+
+    private func cancelWatchHTTP() {
+        #if os(watchOS)
+        watchTask?.cancel()
+        watchTask = nil
+        #endif
+    }
+
+    #if os(watchOS)
+    @ObservationIgnored private var watchTask: Task<Void, Never>?
+
+    private static let watchHTTP: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = OpenClawWatchHTTP.pollRequestTimeout
+        config.waitsForConnectivity = false
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: config)
+    }()
+
+    private func openWatchHTTP(url: URL) {
+        activeURL = url
+        guard let base = OpenClawWatchHTTP.baseURL(gateway: url) else {
+            connectTimeoutWork?.cancel(); connectTimeoutWork = nil
+            shouldReconnect = false
+            status = .error
+            lastEvent = "Bad gateway URL: \(url.absoluteString)"
+            return
+        }
+        let credential = deviceToken.isEmpty ? (bootstrapToken.isEmpty ? "not paired" : "setup code") : "paired"
+        lastEvent = "Connecting to \(url.host ?? "gateway") over HTTPS [\(credential)]"
+        let generation = connectionGeneration
+        cancelWatchHTTP()
+        watchTask = Task { @MainActor [weak self] in
+            await self?.runWatchHTTP(base: base, gateway: url, generation: generation)
+        }
+    }
+
+    private func watchFetch(_ request: URLRequest?) async throws -> (status: Int, data: Data) {
+        guard let request else { throw OpenClawWatchHTTP.Failure.malformed }
+        let (data, response) = try await Self.watchHTTP.data(for: request)
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
+    }
+
+    /// Challenge, signed connect, then long-poll for invokes until the session ends.
+    @MainActor private func runWatchHTTP(base: URL, gateway: URL, generation: UUID) async {
+        func current() -> Bool { connectionGeneration == generation && !Task.isCancelled }
+        let headers = cfHeaders(for: gateway)
+        let authField = activeAuthField
+        let usingSetupCode = authField == "bootstrapToken"
+        do {
+            let challenge = try await watchFetch(OpenClawWatchHTTP.request(base, "challenge", timeout: 15, headers: headers))
+            guard current() else { return }
+            let nonce = try OpenClawWatchHTTP.challengeNonce(status: challenge.status, data: challenge.data).get()
+            let identity = loadOrCreateIdentity()
+            bootstrapping = usingSetupCode
+            guard let params = OpenClawWatchHTTP.connectParams(
+                deviceId: identity.deviceId,
+                publicKey: base64url(identity.privateKey.publicKey.rawRepresentation),
+                displayName: displayName, signedAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+                nonce: nonce, authField: authField, credential: activeCredential,
+                sign: { payload in
+                    (try? identity.privateKey.signature(for: Data(payload.utf8))).map { OpenClawSigning.base64url($0) }
+                }) else {
+                connectTimeoutWork?.cancel(); connectTimeoutWork = nil
+                shouldReconnect = false
+                status = .error
+                lastEvent = "This watch isn't paired. Scan the combined setup code with the phone app."
+                return
+            }
+            let connect = try await watchFetch(OpenClawWatchHTTP.request(base, "connect", body: params, timeout: 20, headers: headers))
+            guard current() else { return }
+            let session: OpenClawWatchHTTP.Session
+            switch OpenClawWatchHTTP.session(status: connect.status, data: connect.data) {
+            case .success(let value):
+                session = value
+            case .failure(.unauthorized):
+                // Not worth retrying: the code is used or expired, or the gateway removed this watch.
+                connectTimeoutWork?.cancel(); connectTimeoutWork = nil
+                shouldReconnect = false
+                status = .error
+                lastEvent = usingSetupCode
+                    ? "Gateway refused the setup code (used or expired). Scan a fresh code with the phone app."
+                    : "Gateway refused this watch. Reset OpenClaw setup and pair again from the phone app."
+                return
+            case .failure(let failure):
+                throw failure
+            }
+            connectTimeoutWork?.cancel(); connectTimeoutWork = nil
+            deviceToken = session.nodeToken
+            if deviceToken == session.nodeToken { bootstrapToken = "" }
+            if let handoff = OpenClawOperatorGrant.handoff(auth: session.auth, gateway: voiceGatewayIdentity,
+                                                          bootstrap: usingSetupCode, url: gateway),
+               let data = try? JSONEncoder().encode(handoff) {
+                _ = KeychainService.save(key: "ocOperatorGrant", data: data)
+            }
+            status = .connected
+            reconnectAttempts = 0
+            retryWork?.cancel(); retryWork = nil
+            pendingRetries = 0
+            lastEvent = grant?.allows("operator.talk") == true ? "Connected. Talk is ready." : "Connected as a watch node."
+            while current() {
+                let poll = try await watchFetch(OpenClawWatchHTTP.request(
+                    base, "poll", bearer: session.sessionToken, timeout: OpenClawWatchHTTP.pollRequestTimeout,
+                    headers: headers))
+                guard current() else { return }
+                switch OpenClawWatchHTTP.poll(status: poll.status, data: poll.data) {
+                case .idle:
+                    continue
+                case .event(let name, let payload):
+                    guard name == "node.invoke.request" else { continue }
+                    handleInvoke(payload) { [weak self] result in
+                        self?.postWatchResult(result, base: base, session: session.sessionToken, headers: headers)
+                    }
+                case .ended:
+                    connectionLost("Watch session ended")
+                    return
+                case .failed(let failure):
+                    throw failure
+                }
+            }
+        } catch {
+            guard current() else { return }
+            connectionLost((error as? OpenClawWatchHTTP.Failure)?.message ?? error.localizedDescription)
+        }
+    }
+
+    private func postWatchResult(_ result: [String: Any], base: URL, session: String, headers: [(String, String)]) {
+        let request = OpenClawWatchHTTP.request(base, "result", bearer: session, body: result, timeout: 20, headers: headers)
+        Task { [weak self] in _ = try? await self?.watchFetch(request) }
+    }
+    #endif
 
     // MARK: - Send
 

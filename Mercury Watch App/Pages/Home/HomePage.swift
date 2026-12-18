@@ -96,6 +96,11 @@ struct HomePage: View {
                     } else {
                         Text(node.status == .pending ? "Awaiting approval" : "Connecting…")
                     }
+                    if !node.lastEvent.isEmpty {
+                        Text(node.lastEvent)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 inboxRows
                 NavigationLink { WatchAgentConversation() } label: {

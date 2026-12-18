@@ -235,7 +235,7 @@ struct AgentSettingsScreen: View {
                         Text(watchPairStatus).font(.caption).foregroundStyle(.secondary)
                     }
                 } footer: {
-                    Text("The watch has no camera — scan a second setup code here and the phone sends it to the watch, which pairs on its own. A combined phone-and-watch code pairs both in one scan from Gateway setup.")
+                    Text("The watch has no camera — scan a code from openclaw qr --voice-node here and the phone sends it to the watch, which pairs on its own. A combined phone-and-watch code pairs both in one scan from Gateway setup.")
                 }
 
                 // MARK: Reset
