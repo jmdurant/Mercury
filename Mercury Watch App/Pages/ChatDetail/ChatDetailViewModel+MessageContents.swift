@@ -26,7 +26,7 @@ extension ChatDetailViewModel {
             return .voiceNote(model: model)
             
         case .messagePhoto(let message):
-            return .photo(model: message.getModel(), caption: message.caption.text)
+            return .photo(photo: message.photo, caption: message.caption.text)
             
         case .messageSticker(let message):
             // Materialize the enum before switching. Xcode 27's Release
@@ -96,23 +96,6 @@ extension MessageVoiceNote {
                       let player = try? PlayerService(audioFilePath: file)
                 else { return nil }
                 return player
-            }
-        )
-    }
-}
-
-extension MessagePhoto {
-    func getModel() -> AsyncImageModel {
-        var thumbnail: UIImage? = nil
-        if let data = photo.minithumbnail?.data {
-            thumbnail = UIImage(data: data)
-        }
-        return AsyncImageModel(
-            thumbnail: thumbnail,
-            getImage: {
-                guard let photo = photo.lowRes
-                else { return nil }
-                return await FileService.getImage(for: photo)
             }
         )
     }

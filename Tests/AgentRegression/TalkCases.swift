@@ -209,9 +209,13 @@ extension AgentRegression {
         talkEvent(inline, "ready")
         check(voice.hasCaptureTap && voice.inputMode == .held, "Hold opens microphone")
         let generation = voice.captureGeneration
-        voice.relay?.appendAudio(Data([1, 0]))
-        reply(inline, method: "talk.session.appendAudio")
+        let beforeCapture = inline.sent.count
+        _ = voice.turn.capture(Data([1, 0]), rms: 0.1, sampleRate: 24000)
+        check(inline.sent.count == beforeCapture, "No network upload before release")
         voice.releaseHold()
+        check(voice.turn.sending && inline.sent.count == beforeCapture + 1, "Start buffered upload on release")
+        reply(inline, method: "talk.session.appendAudio")
+        check(!voice.turn.sending, "Accept another turn after uploading")
         check(!voice.hasCaptureTap && voice.captureGeneration != generation && voice.engine.running, "Release invalidates mic buffers but keeps playback")
         check(inline.sent.last?["method"] as? String == "talk.session.appendAudio", "Finish turn for provider speech detection")
         let tail = inline.sent.last?["params"] as! [String: Any]

@@ -33,14 +33,13 @@ class PTTService: NSObject, TDLibManagerProtocol {
         let message = msg.message
 
         guard !message.isOutgoing, !message.hidesPreview,
-              PTTStore.isAutoPlayEnabled,
-              PTTStore.isPTTChat(message.chatId),
               case .messageVoiceNote = message.content
         else { return }
 
         Task { @MainActor in
-            guard let chat = try? await TDLibManager.shared.client?.getChat(chatId: message.chatId),
-                  !chat.isSecretConversation, PTTStore.isPTTChat(message.chatId) else { return }
+            guard PTTStore.shared.shouldAutoPlay(in: message.chatId),
+                  let chat = try? await TDLibManager.shared.client?.getChat(chatId: message.chatId),
+                  !chat.isSecretConversation else { return }
             self.queue.append(message)
             self.playNextIfIdle()
         }
@@ -49,22 +48,27 @@ class PTTService: NSObject, TDLibManagerProtocol {
     func connectionStateUpdate(state: ConnectionState) {}
     func authorizationStateUpdate(state: AuthorizationState) {}
 
-    private func playNextIfIdle() {
-        guard !isPlaying, !queue.isEmpty else { return }
+    @MainActor private func playNextIfIdle() {
+        guard !isPlaying else { return }
+        queue.removeAll { !PTTStore.shared.shouldAutoPlay(in: $0.chatId) }
+        guard !queue.isEmpty else { return }
         let message = queue.removeFirst()
         isPlaying = true
 
         Task { @MainActor in
             guard case .messageVoiceNote(let content) = message.content,
                   let file = await FileService.getFilePath(for: content.voiceNote.voice),
+                  // Recheck after the download, before activating the audio session.
+                  PTTStore.shared.shouldAutoPlay(in: message.chatId),
                   let player = try? PlayerService(audioFilePath: file, delegate: self)
             else {
-                self.logger.log("Could not play PTT voice note from chat \(message.chatId)", level: .error)
+                if PTTStore.shared.shouldAutoPlay(in: message.chatId) {
+                    self.logger.log("Could not play PTT voice note from chat \(message.chatId)", level: .error)
+                }
                 self.isPlaying = false
                 self.playNextIfIdle()
                 return
             }
-
             HapticService.pttReceived()
             self.player = player
             player.startPlayingAudio()

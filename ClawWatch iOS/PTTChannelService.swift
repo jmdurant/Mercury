@@ -25,13 +25,14 @@ final class PTTChannelService: NSObject {
     static let shared = PTTChannelService()
 
     private(set) var isJoined = false
+    private(set) var isJoining = false
     private(set) var isTransmitting = false
     var lastError: String?
 
     private var manager: PTChannelManager?
     private var channelUUID: UUID?
     private var agentId: String = ""
-    private var agentName: String = "Agent"
+    private(set) var agentName: String = "Agent"
 
     /// Create the channel manager once (safe to call repeatedly).
     func prepare() async {
@@ -47,14 +48,18 @@ final class PTTChannelService: NSObject {
     /// Join a channel bound to a specific agent. The system then shows the
     /// PTT button and routes transmit begin/end back through the delegate.
     func join(agentId: String, agentName: String) {
+        guard !isJoined, !isJoining, !LiveVoiceService.shared.callActive else { return }
+        isJoining = true
+        lastError = nil
         self.agentId = agentId
         self.agentName = agentName
         Task {
             await prepare()
+            guard let manager else { isJoining = false; return }
             let uuid = UUID()
             channelUUID = uuid
             let descriptor = PTChannelDescriptor(name: agentName, image: nil)
-            manager?.requestJoinChannel(channelUUID: uuid, descriptor: descriptor)
+            manager.requestJoinChannel(channelUUID: uuid, descriptor: descriptor)
         }
     }
 
@@ -71,6 +76,7 @@ extension PTTChannelService: PTChannelManagerDelegate {
     func channelManager(_ channelManager: PTChannelManager,
                         didJoinChannel channelUUID: UUID,
                         reason: PTChannelJoinReason) {
+        isJoining = false
         isJoined = true
         // Connect the live-voice socket up front; PushToTalk owns the audio
         // session, so this doesn't configure or activate audio itself.
@@ -80,6 +86,7 @@ extension PTTChannelService: PTChannelManagerDelegate {
     func channelManager(_ channelManager: PTChannelManager,
                         didLeaveChannel channelUUID: UUID,
                         reason: PTChannelLeaveReason) {
+        isJoining = false
         isJoined = false
         isTransmitting = false
         self.channelUUID = nil
@@ -128,7 +135,9 @@ extension PTTChannelService: PTChannelManagerDelegate {
     func channelManager(_ channelManager: PTChannelManager,
                         failedToJoinChannel channelUUID: UUID,
                         error: Error) {
+        isJoining = false
         isJoined = false
+        self.channelUUID = nil
         lastError = "Couldn't join PTT: \(error.localizedDescription)"
     }
 

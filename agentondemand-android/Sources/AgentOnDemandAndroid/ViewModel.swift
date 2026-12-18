@@ -378,6 +378,7 @@ final class AppViewModel {
         assistantChatIds = Set(Self.loadInt64Array(forKey: "assistantChatIds"))
         auditLog = Self.loadStringArray(forKey: "agentAuditLog").reversed()
         observeChat()
+        observeTurn()
         observeAction()
     }
 
@@ -1587,12 +1588,33 @@ final class AppViewModel {
         }
     }
 
+    let turn = VoiceTurn()
+
+    // The Android Compose bridge observes AppViewModel, not nested AgentCore
+    // objects. Publish the control state even when the mic receives silence.
+    struct TurnState {
+        var latched = false
+        var sending = false
+        var autoSend = false
+        var level = 0.0
+    }
+    private(set) var turnState = TurnState()
+
+    private func observeTurn() {
+        turnState = withObservationTracking {
+            TurnState(latched: turn.latched, sending: turn.sending, autoSend: turn.autoSend, level: turn.level)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeTurn() }
+        }
+    }
+
     private(set) var conversationAgentID: String?
     private(set) var inputMode: ConversationInput = .handsFree
     private var releaseTimeout: DispatchWorkItem?
     var callActive: Bool { voiceState == .live || voiceState == .connecting }
 
     func beginConversation(agentID: String, holding: Bool) {
+        guard !turn.sending else { return }
         if callActive {
             guard conversationAgentID == agentID, inputMode == .released else { return }
             setInput(holding ? .held : .handsFree)
@@ -1617,11 +1639,14 @@ final class AppViewModel {
         releaseTimeout?.cancel()
         releaseTimeout = nil
         inputMode = mode
+        if !mode.captures { turn.updateLevel(0) }
         lastVoiceActivityAt = Date()
         let error = PlatformAudio.setCapture(mode.captures)
         guard error.isEmpty else { failVoice(error); return }
         if !mode.captures {
-            if let voiceRelay { voiceRelay.finishInputTurn() }
+            if mode == .released {
+                turn.submit(to: voiceRelay) { customVoiceWS?.sendData($0) }
+            } else if let voiceRelay { voiceRelay.finishInputTurn() }
             else { customVoiceWS?.sendData(ConversationInput.silence(sampleRate: 16000)) }
             if mode == .released && voiceState == .live { expireReleasedCall() }
         }
@@ -1665,6 +1690,7 @@ final class AppViewModel {
     }
 
     private func endVoice() {
+        turn.reset()
         inputMode = .handsFree
         releaseTimeout?.cancel()
         releaseTimeout = nil
@@ -1872,7 +1898,18 @@ final class AppViewModel {
     }
 
     private func handleCapturedAudio(base64: String, rms: Double, isTalk: Bool) {
-        guard voiceState == .live, inputMode.captures else { return }
+        guard voiceState == .live, inputMode.captures,
+              let data = Data(base64Encoded: base64), !data.isEmpty else { return }
+        turn.updateLevel(rms)
+        if inputMode == .held {
+            switch turn.capture(data, rms: rms, sampleRate: isTalk ? 24000 : 16000) {
+            case .keepListening: break
+            case .send: releaseHold()
+            case .tooLong: failVoice("Recording reached one minute. Try a shorter message.")
+            case .noSpeech: failVoice("No speech detected. Tap to try again.")
+            }
+            return
+        }
         if autoStopOnSilence {
             if rms > 0.02 {
                 lastVoiceActivityAt = Date()
@@ -1881,7 +1918,6 @@ final class AppViewModel {
                 return
             }
         }
-        guard let data = Data(base64Encoded: base64), !data.isEmpty else { return }
         if isTalk {
             voiceRelay?.appendAudio(data)
         } else {

@@ -14,7 +14,7 @@ parser.add_argument("--serial", required=True)
 parser.add_argument("--gateway", action="store_true",
                     help="Pair a fresh install to a local fixture and test chat. Requires Python websockets >= 13.")
 parser.add_argument("--voice", action="store_true",
-                    help="Exercise inline voice with --gateway and a mic-enabled, silent test emulator.")
+                    help="Exercise full-screen voice with --gateway and a mic-enabled, silent test emulator.")
 parser.add_argument("--actions", action="store_true",
                     help="Test action defaults, permission modes, validation and approval prompts with --gateway.")
 parser.add_argument("--wear", action="store_true", help="Check a standalone round Wear OS emulator with --gateway.")
@@ -183,42 +183,65 @@ def gateway_test(nodes):
             time.sleep(0.5)
             assert len(frames) == count, "Mic data after release or mute"
 
-        if not args.wear:
-            # The tab bar also contains a Talk button. Use the one beside Hold to talk.
-            def center_y(node):
-                _, top, _, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
-                return (top + bottom) // 2
+        def mic(nodes, label):
+            matches = [node for node in nodes if node.get("content-desc") == label]
+            if not matches:
+                # Some Android versions expose only the icon's text.
+                target = {"Listening…": "Mute", "Muted": "Unmute", "Tap or hold to talk": "Talk"}.get(label)
+                matches = [node for node in nodes if node.get("text") == target]
+            assert matches, (label, [(n.get("text"), n.get("content-desc")) for n in nodes])
+            x, y, right, bottom = map(int, re.findall(r"\d+", matches[0].get("bounds")))
+            return (x + right) // 2, (y + bottom) // 2
 
-            controls_y = center_y(find(nodes, "Hold to talk"))
-            nodes = [node for node in nodes if abs(center_y(node) - controls_y) < height // 20]
-        nodes = tap(nodes, "Talk")
-        assert find(nodes, "Listening") is not None and frames, (
-            "Talk should capture audio", len(frames), [n.get("text") for n in nodes if n.get("text")])
+        def reveal(nodes, title):
+            if args.wear and find(nodes, title) is None:
+                shell("input", "swipe", width // 2, height * 4 // 5, width // 2, height // 3, 350)
+                return screen()
+            return nodes
+
+        if not args.wear:
+            toolbar = [n for n in nodes if int(re.findall(r"\d+", n.get("bounds"))[1]) < height // 3]
+            nodes = tap(toolbar, "Talk to Studio" if find(toolbar, "Talk to Studio") is not None else "Talk")
+        automatic = "Auto" if args.wear else "Auto-send"
+        nodes = tap(reveal(nodes, automatic), automatic)
+        nodes = tap(nodes, automatic + " ✓")
+        assert find(nodes, automatic) is not None
+        nodes = tap(reveal(nodes, "Live"), "Live")
+        assert find(nodes, "Listening…") is not None and frames, (
+            "Live should capture audio", len(frames), [n.get("text") for n in nodes if n.get("text")])
         assert b"AgentVoiceService" in shell("dumpsys", "activity", "services", package)
-        nodes = tap(nodes, "Mute")
-        assert find(nodes, "Mic off" if args.wear else "Muted") is not None
+        shell("input", "tap", *mic(nodes, "Listening…"))
+        nodes = screen()
+        assert find(nodes, "Muted") is not None
         assert_silent()
-        nodes = tap(nodes, "Unmute")
-        assert find(nodes, "Listening") is not None
-        nodes = tap(nodes, "End")
+        shell("input", "tap", *mic(nodes, "Muted"))
+        nodes = screen()
+        assert find(nodes, "Listening…") is not None
+        nodes = tap(reveal(nodes, "End Live"), "End Live")
         assert closed.wait(3)
         for attempt in range(2):
-            node = find(nodes, "Hold to talk")
-            x, y, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
-            point = ((x + right) // 2, (y + bottom) // 2)
+            point = mic(nodes, "Tap or hold to talk")
             count = len(frames)
             shell("input", "swipe", *point, *point, 1600)
             nodes = screen()
-            assert find(nodes, "Mic off") is not None and len(frames) > count, (
+            assert len(frames) > count, (
                 attempt, len(sessions), len(frames) - count, [n.get("text") for n in nodes if n.get("text")])
             assert frames[-1] == 38400
             assert_silent()
         assert len(sessions) == 2, "Second hold should reuse the relay"
-        if args.wear:
-            shell("input", "swipe", width // 2, height * 3 // 4, width // 2, height // 3, 300)
-            nodes = screen()
-        nodes = tap(nodes, "End")
+        count = len(frames)
+        shell("input", "tap", *mic(nodes, "Tap or hold to talk"))
+        nodes = screen()
+        assert find(nodes, "Tap to send") is not None and len(frames) == count, (
+            "Tap should record locally", len(frames) - count,
+            [(n.get("text"), n.get("content-desc"), n.get("bounds")) for n in nodes if n.get("text") or n.get("content-desc")])
+        shell("input", "tap", *mic(nodes, "Tap to send"))
+        nodes = screen()
+        assert len(frames) > count and frames[-1] == 38400, ("Tap should send", len(frames) - count)
+        nodes = tap(reveal(nodes, "End session"), "End session")
         assert closed.wait(3)
+        if not args.wear:
+            nodes = tap(nodes, "Close")
         return nodes
 
     def studio(nodes):
@@ -229,10 +252,13 @@ def gateway_test(nodes):
             nodes = screen()
         nodes = tap(nodes, "Studio")
         if args.wear:
-            assert find(nodes, "Hold to talk") is not None and find(nodes, "Talk") is not None
+            assert find(nodes, "Tap or hold to talk") is not None
             if args.voice and not sessions:
                 nodes = exercise_voice(nodes)
-                print("PASS standalone Wear OS Talk, mute, hold, release, reuse and end")
+                print("PASS standalone Wear OS Live, mute, hold, tap-to-send, reuse and end")
+            if find(nodes, "Chat") is None:
+                shell("input", "swipe", width // 2, height * 4 // 5, width // 2, height // 4, 380)
+                nodes = screen()
             nodes = tap(nodes, "Chat")
         assert find(nodes, "Welcome to Studio") is not None or (args.wear and len(history) == 3)
         return nodes
@@ -296,13 +322,13 @@ def gateway_test(nodes):
                 expect_failure("preview", "USER_DENIED")
                 print("PASS Android action permissions, link validation, preview and decline")
             if not args.wear:
-                assert find(nodes, "Talk") is not None and find(nodes, "Hold to talk") is not None
+                assert find(nodes, "Talk to Studio") is not None or find(nodes, "Talk") is not None
             nodes = enter(nodes, "Message", "Hello")
             nodes = tap(nodes, "Send")
             assert find(nodes, "Reply received") is not None
             if args.voice and not args.wear:
                 exercise_voice(nodes)
-                print("PASS in-chat Talk, mute, hold, release, reuse and end")
+                print("PASS full-screen Live, mute, hold, tap-to-send, reuse and end")
             assert find(studio(launch()), "Reply received") is not None
             if args.actions:
                 request_action("still-off", "maps.navigate", destination="Union Station")
@@ -338,7 +364,7 @@ width, height = map(int, re.findall(rb"(\d+)x(\d+)", shell("wm", "size"))[-1])
 if args.gateway:
     gateway_test(nodes)
     raise SystemExit(0)
-for tab, title in [("Talk", "Hold to talk"), ("Chats", "Gateway setup"),
+for tab, title in [("Talk", "Tap or hold to talk"), ("Chats", "Gateway setup"),
                    ("Connect Telegram", "Sign in to Telegram"), ("Settings", "Agent May Access")]:
     nodes = tap(nodes, tab)
     assert find(nodes, title) is not None, f"{tab} did not show {title}"
@@ -362,6 +388,6 @@ shell("am", "force-stop", package)
 shell("am", "start", "-W", "-a", "agent.on.demand.android.OPEN_VOICE",
       "-n", package + "/agent.on.demand.android.MainActivity")
 nodes = screen()
-assert find(nodes, "Live Voice") is not None
+assert find(nodes, "Tap or hold to talk") is not None
 assert b"AgentVoiceService" not in shell("dumpsys", "activity", "services", package)
 print("PASS voice shortcut opens controls without starting the microphone service")

@@ -29,26 +29,11 @@ struct MessageView: View {
                     )
                 }
                 
-            case .photo(let imageModel, let caption):
+            case .photo(let photo, let caption):
                 MessageBubbleView(model: self.model, style: .fullScreen(caption: caption ?? "")) {
-                    AsyncView(getData: imageModel.getImage) {
-                        Group {
-                            if let thumbnail = imageModel.thumbnail {
-                                Image(uiImage: thumbnail)
-                                    .resizable()
-                                    .scaledToFill()
-                            }
-                            if imageModel.thumbnail == nil {
-                                ProgressView()
-                            }
-                        }
-                    } buildContent: { image in
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                    }
+                    TelegramMessagePhoto(photo: photo)
                 }
-                
+
             case .stickerImage(let stickerModel):
                 MessageBubbleView(model: self.model, style: .clearBackground) {
                     AsyncView(getData: stickerModel.getImage) {
@@ -106,7 +91,7 @@ struct MessageModel: Identifiable {
     enum MessageContent {
         case text(AttributedString)
         case voiceNote(model: VoiceNoteModel)
-        case photo(model: AsyncImageModel, caption: String?)
+        case photo(photo: Photo, caption: String?)
         case video(model: VideoModel)
         case stickerImage(model: StickerImageModel)
         case location(model: LocationModel)

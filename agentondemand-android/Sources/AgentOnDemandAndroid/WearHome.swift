@@ -125,7 +125,6 @@ struct WearAgent: View {
     let agentID: String
     let title: String
     @State var model = AppViewModel.shared
-    @State var pressing = false
     @State var typing = false
     @State var draft = ""
 
@@ -134,7 +133,7 @@ struct WearAgent: View {
     var body: some View {
         WearColumn {
             Text(title).font(.headline)
-            if typing { chat } else { voice }
+            if typing { chat } else { AgentVoiceControls(agentID: agentID) }
             Button(typing ? "Voice" : "Chat") { typing.toggle() }
             Button(model.inbox.isPinned(agentID, gateway: model.voiceGatewayIdentity) ? "Unpin" : "Pin") {
                 model.toggleAgentPin(agentID)
@@ -150,42 +149,6 @@ struct WearAgent: View {
         }
         .onChange(of: model.chatState.failedDraft) { _, text in
             if let text, draft.isEmpty { draft = text }
-        }
-    }
-
-    @ViewBuilder private var voice: some View {
-        if model.callActive && !mine {
-            Button("End other call") { model.stopVoice() }
-        } else {
-            if !model.callActive || model.inputMode.pushToTalk {
-                Button("Talk") { model.beginConversation(agentID: agentID, holding: false) }
-                    .buttonStyle(.borderedProminent).disabled(pressing)
-                Text(pressing ? "Release to finish" : "Hold to talk")
-                    .font(.subheadline.bold())
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(pressing ? Color.red.opacity(0.4) : Color.blue.opacity(0.32))
-                    .cornerRadius(23)
-                    .simultaneousGesture(DragGesture(minimumDistance: 0)
-                        .onChanged { _ in
-                            guard !pressing else { return }
-                            pressing = true
-                            model.beginConversation(agentID: agentID, holding: true)
-                        }
-                        .onEnded { _ in
-                            pressing = false
-                            if mine { model.releaseHold() }
-                        })
-            } else {
-                Button(model.inputMode == .muted ? "Unmute" : "Mute") { model.toggleMute() }
-                    .buttonStyle(.borderedProminent)
-            }
-            if mine && model.callActive {
-                Text(model.voiceState == .connecting ? "Connecting…" :
-                     model.isAgentSpeaking ? "Speaking" : model.inputMode.captures ? "Listening" : "Mic off")
-                    .font(.caption)
-                Button("End") { model.stopVoice() }.tint(.red)
-                if !model.assistantTranscript.isEmpty { Text(model.assistantTranscript).font(.caption) }
-            } else if let error = model.voiceLastError { Text(error).font(.caption) }
         }
     }
 
@@ -291,7 +254,10 @@ struct WearTelegramChat: View {
     @State var draft = ""
     var body: some View {
         WearColumn {
-            Text(chat.displayTitle).font(.headline)
+            HStack(spacing: 4) {
+                Text(chat.displayTitle).font(.headline)
+                TelegramAutoplayIndicator(chat: chat)
+            }
             if chat.secret && model.state(for: chat) != "ready" {
                 Text(model.state(for: chat) == "closed" ? "Secret Chat closed" : "Waiting for key exchange…")
             } else if model.recordingChat == chat.id {
@@ -317,7 +283,7 @@ struct WearTelegramChat: View {
             NavigationLink("Chat settings") { WearChatSettings(chat: chat) }
             ForEach(Array(model.activeChatMessages.reversed())) { row in
                 VStack {
-                    if row.kind == "photo", let file = row.fileId { TelegramPhoto(fileID: file) }
+                    if row.kind == "photo", let file = row.fileId { TelegramPhoto(fileID: file).id(file) }
                     if row.kind == "voice" {
                         Button(model.playingNote == row.playbackKey ? "Stop" : "Play note") { model.playNote(row) }
                     }
@@ -348,7 +314,7 @@ struct WearChatSettings: View {
             }
             TelegramPrivacyControls(chat: chat)
             if !chat.secret {
-                Toggle("Autoplay notes", isOn: Binding(
+                Toggle("Auto-play voice messages", isOn: Binding(
                     get: { model.autoplayChats.contains(chat.id) },
                     set: { model.setAutoplay($0, chat: chat.id) }
                 ))

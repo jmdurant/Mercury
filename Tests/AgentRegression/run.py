@@ -40,6 +40,15 @@ def compile_swift(files, executable):
         raise RuntimeError(result.stderr)
 
 
+def photo_tests(tmp):
+    files = source("Mercury Watch App/Utils/Services/FileService.swift")
+    loader = files.split("    static func getLottieJson", 1)[0] + "}\n"
+    loader = loader.replace("import SwiftUI", "import Foundation").replace("import TDLibKit", "").replace("import Gzip", "")
+    (tmp / "PhotoLoader.swift").write_text(loader)
+    compile_swift([tmp / "PhotoLoader.swift", HERE / "PhotoCases.swift"], tmp / "photos")
+    subprocess.run([tmp / "photos"], check=True, timeout=10)
+
+
 def lifecycle_tests(tmp):
     responder = source("Mercury Watch App/Utils/Services/AutoResponderService.swift")
     query = responder.split("    // MARK: - Query Matching\n", 1)[1].rsplit("\n}", 1)[0]
@@ -156,6 +165,7 @@ enum StatusDataService {
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawProtocol.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawChat.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawTalkRelay.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/VoiceTurn.swift",
         HERE / "Fixtures.swift", HERE / "Cases.swift", HERE / "TalkCases.swift", *generated,
     ], executable)
     subprocess.run([str(executable)], check=True, timeout=45)
@@ -392,8 +402,10 @@ if __name__ == "__main__":
         for framework in ("SwiftUI", "AVFoundation", "CoreMotion"):
             walkie = walkie.replace(f"import {framework}", "")
         (tmp / "Walkie.swift").write_text(walkie.replace("@Observable", ""))
-        compile_swift([tmp / "Walkie.swift", HERE / "WalkieCases.swift"], tmp / "walkie")
+        preferences = ROOT / "Mercury Watch App/Utils/Services/PTTStore.swift"
+        compile_swift([tmp / "Walkie.swift", preferences, HERE / "WalkieCases.swift"], tmp / "walkie")
         subprocess.run([tmp / "walkie"], check=True, timeout=10)
+        photo_tests(tmp)
         lifecycle_tests(tmp)
         websocket_tests(tmp)
         talk_wire_tests(tmp)

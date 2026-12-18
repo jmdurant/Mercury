@@ -12,7 +12,6 @@ import SwiftUI
 struct PTTTalkSubpage: View {
 
     @State var vm: PTTTalkViewModel
-    @Binding var isPresented: Bool
 
     var body: some View {
         VStack(spacing: 8) {
@@ -30,14 +29,6 @@ struct PTTTalkSubpage: View {
                 Text("Microphone access required")
                     .font(.caption2)
                     .foregroundStyle(.red)
-            }
-
-            Toggle(isOn: Binding(
-                get: { vm.isAutoPlayOn },
-                set: { vm.toggleAutoPlay($0) }
-            )) {
-                Label("Auto-play", systemImage: "speaker.wave.2.fill")
-                    .font(.caption2)
             }
 
             Toggle(isOn: Binding(
@@ -118,7 +109,6 @@ struct PTTTalkSubpage: View {
 
 #Preview(traits: .mock()) {
     PTTTalkSubpage(
-        vm: PTTTalkViewModel(chatId: 0, sendService: SendMessageServiceMock({ _ in })),
-        isPresented: .constant(true)
+        vm: PTTTalkViewModel(sendService: SendMessageServiceMock({ _ in }))
     )
 }

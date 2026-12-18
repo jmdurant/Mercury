@@ -20,18 +20,21 @@ AgentOnDemand (formerly ClawWatch) grew out of [Mercury](https://github.com/merc
 
 **Chats** opens first on every device. Connect either service to start. The inbox shows pinned conversations, OpenClaw agents and Telegram chats. Deleted or blocked accounts and chats marked as scam or fake by Telegram are grouped under **Filtered chats**. Chats with no readable name get a fallback label and stay visible unless explicitly flagged.
 
-To group a Telegram conversation with a gateway agent, open the Telegram conversation and choose **Inbox link** in its menu on iPhone, chat settings on Android or Wear OS, or the link button on Apple Watch. Choose an available agent. The combined row opens Telegram, with a separate OpenClaw chat for the linked agent. On a watch, use the agent button to open voice controls and **Chat** to type. Unlinking restores the separate entries. Links are local to each device and gateway and clear on Telegram sign-out. Secret Chats and filtered chats cannot be linked.
+To group a Telegram conversation with a gateway agent, open the Telegram conversation and choose **Inbox link** in the **•••** menu on iPhone or Apple Watch, or in chat settings on Android or Wear OS. Choose an available agent. The combined row opens Telegram, with a separate OpenClaw chat for the linked agent. On a watch, use the agent button to open voice controls and **Chat** to type. Unlinking restores the separate entries. Links are local to each device and gateway and clear on Telegram sign-out. Secret Chats and filtered chats cannot be linked.
 
 An inbox link routes live voice to the agent and leaves Telegram command permissions unchanged. **Mark as agent** is a separate permission for incoming Telegram commands. Matching names or an existing voice preference never merge rows.
 
-On phones, **Talk** opens hands-free and hold-to-talk controls for the selected agent. **Settings** contains gateway and Telegram account setup, permissions and voice configuration. On watches, agents open directly to voice, and Telegram remains available without a paired phone.
+On phones, open **Talk** from an agent conversation or a linked Telegram chat for a full-screen microphone. The **Talk** tab uses the default agent. **Settings** contains gateway and Telegram account setup, permissions and voice configuration. On watches, agents open directly to voice, and Telegram remains available without a paired phone.
 
 ### Text and voice sessions
 
 - **Message** sends text to the selected agent. On Apple Watch, **Chat** opens the text conversation.
-- **Talk** starts a hands-free call. Use **Mute** to pause microphone input, **Unmute** to resume and **End** to hang up.
-- **Hold to talk** sends live voice to that agent only while pressed. Keep holding until the mic is ready. Releasing during connection cancels the attempt. Releasing after you speak leaves playback available for the reply. Press again for another turn, switch to **Talk** for hands-free or tap **End**. An idle hold session closes after two minutes.
-- **Telegram** text and voice notes go to the Telegram chat. In linked chats, the agent controls send live audio to the selected voice service. They do not forward Telegram messages or recordings. The Watch **Push-to-Talk** shortcut opens the controls without starting a call. On iPhone, system Push-to-Talk is available under **Talk**.
+- **Tap** the microphone to record one turn. Tap it again to send, or tap **Cancel** to discard it. The app keeps the recording in memory until you send. One recording can last up to a minute.
+- **Hold** the same microphone, wait for it to connect and speak. Release to send or slide away to cancel. Releasing during connection cancels the attempt. The next turn can reuse the connection for two minutes.
+- **Auto-send** applies to tapped recordings. Turn it on to send after at least half a second of detected speech followed by a 1.5-second pause. The app remembers this choice on the current device. Holding always waits for release.
+- **Live** opens a continuous conversation. Audio streams to the voice service, which handles turn detection. Tap the microphone to mute or unmute. **End Live** closes the call.
+- **System Push-to-Talk** in iPhone **Settings** connects the system button to the default agent. Turn it off to use the in-app microphone. The Apple Watch Push-to-Talk shortcut opens the voice controls without starting a call.
+- **Telegram** messages and voice notes stay in Telegram. In a linked chat the Talk control opens voice with the selected OpenClaw agent.
 
 Direct text uses [OpenClaw WebChat](https://docs.openclaw.ai/web/webchat) over an operator socket. It loads up to 60 recent messages through `chat.history`, submits text with `chat.send` and displays streaming replies. Each named agent uses a stable `agent:<id>:agentondemand-chat` session across devices. In-conversation OpenClaw Talk uses the same session key. The gateway and provider control transcript persistence and how much history is available. Telegram and custom voice servers manage their own histories. Reconnecting reloads history without resending an interrupted message.
 
@@ -122,7 +125,7 @@ iOS-specific capabilities:
 
 On a phone, open a Telegram conversation to type, select **Photo** to preview a picture before sending, or use **Record** to make an Opus voice note. Under **Chat settings**, turn on **Autoplay new voice notes** for individual chats or select an OpenClaw agent and **Save voice link**. You can also enter its ID or revert to matching by name. The link routes live voice only. **Mark as agent** separately authorizes Telegram commands.
 
-On Wear OS, select an agent for **Talk**, **Hold to talk** or **Chat**. The watch keeps its own gateway credentials and Telegram session. Its Telegram view supports text, voice notes and incoming photos. Use **Chat settings** to select a voice agent, enable autoplay or authorize commands on the watch.
+On Wear OS, select an agent to talk or open **Chat**. The watch keeps its own gateway credentials and Telegram session. Its Telegram view supports text, voice notes and incoming photos. Use **Chat settings** to select a voice agent, enable autoplay or authorize commands on the watch.
 
 Android uses a [microphone foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone) for an active voice session. End the session in the app or from the ongoing notification. The phone widget and **OpenClaw voice** Quick Settings tile open the controls and leave the microphone off until you start talking.
 
@@ -132,7 +135,8 @@ Allow notifications for Telegram message alerts, **Reply** and **Mark read**. Th
 
 Real-time text; voice notes (waveform + OGG Opus); photos with captions (send on iPhone); inline video/GIF/video-note playback; stickers (WebP + Lottie); reactions; replies; system-share of messages/media/locations; message info; delete for self/everyone; tappable URLs, Apple Music links, phone numbers, and addresses (open in Maps).
 
-- **Walkie-talkie (push-to-talk)** — hold to record a voice note, release to send; designated chats auto-play incoming voice notes. On the watch, **Lift to Speak** uses the wrist gesture (raise to record, lower to send) and holds the connection with an extended runtime session.
+- **Voice message autoplay** — In a Telegram chat, tap **••• → Auto-play voice messages**. A speaker beside the chat title shows when autoplay is on. On Apple Watch, **Settings → Walkie-Talkie** lets you pause autoplay for all selected chats. Secret Chats always require manual playback.
+- **Walkie-Talkie** — Hold to record a voice note and release to send. On Apple Watch, open Walkie-Talkie and enable **Lift to Speak** to raise your wrist to record and lower it to send.
 - **Secret chats** (end-to-end encrypted), **location sharing**, **contacts / new chats**, **chat folders**, pin/mute, read receipts, unread badges, **global + in-chat search**.
 - **Siri & Shortcuts**, **watch-face complications**, **notifications** with smart link actions, **double-tap** gesture, account/session management, block/report, background sync, haptics.
 
@@ -418,7 +422,7 @@ python3 Scripts/test-android-navigation.py --serial emulator-5556 --gateway --vo
 
 Pairing tests need Python `websockets` 13 or newer. They leave the emulator paired to a loopback fixture and verify that a cold launch restores history without sending a second message. Clear the test app’s data on that emulator before repeating the pairing test.
 
-- `--voice` checks the microphone service, Talk, mute, release, a second hold on the same session and hangup.
+- `--voice` checks the microphone service, Live, mute, tap-to-send, repeat holds on the same session and hangup.
 - `--actions` checks automatic local reminders, disabled weather sharing, the app selection restriction, individual permission settings, URL validation and prompt handling.
 - `--wear` uses the standalone watch setup, agent and chat screens.
 

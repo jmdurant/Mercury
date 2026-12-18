@@ -10,6 +10,7 @@ import SwiftUI
 struct SettingsPage: View {
     
     @State private var vm: SettingsViewModel
+    @Bindable private var autoplay = PTTStore.shared
 
     init() {
         let model: SettingsViewModel = AppState.shared.isMock
@@ -55,7 +56,7 @@ struct SettingsPage: View {
             Button {
                 vm.showPTTSettings = true
             } label: {
-                Label("Walkie-Talkie", systemImage: "antenna.radiowaves.left.and.right")
+                Label("Walkie-Talkie", systemImage: "speaker.wave.2")
             }
 
             Button("Sign out of Telegram", role: .destructive) {
@@ -84,23 +85,20 @@ struct SettingsPage: View {
     func pttSettingsView() -> some View {
         List {
             Section {
-                Toggle("Auto-play voice notes", isOn: Binding(
-                    get: { PTTStore.isAutoPlayEnabled },
-                    set: { PTTStore.isAutoPlayEnabled = $0 }
-                ))
+                Toggle("Auto-play voice messages", isOn: $autoplay.isAutoPlayEnabled)
             } footer: {
-                Text("Incoming voice notes in walkie-talkie chats play automatically")
+                Text("Only selected chats play incoming voice messages automatically.")
             }
 
             Section {
-                Text("\(PTTStore.chatCount) walkie-talkie \(PTTStore.chatCount == 1 ? "chat" : "chats")")
+                Text("\(autoplay.chatCount) \(autoplay.chatCount == 1 ? "chat" : "chats") selected")
                     .foregroundStyle(.secondary)
                 Button("Remove All", role: .destructive) {
-                    PTTStore.clearAll()
+                    autoplay.clearAll()
                     vm.showPTTSettings = false
                 }
             } footer: {
-                Text("Enable walkie-talkie per chat from the antenna button in the chat toolbar")
+                Text("Open a chat and tap ••• to choose Auto-play voice messages.")
             }
         }
         .navigationTitle("Walkie-Talkie")

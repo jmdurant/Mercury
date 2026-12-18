@@ -305,10 +305,6 @@ struct TelegramChatDetailView: View {
                     GatewayChatScreen(agentID: agent.id, title: agent.name)
                 }.disabled(model.callActive)
             }
-            if let id = linkedAgent, model.recordingChat == nil {
-                AgentVoiceControls(agentID: id, linkedName: model.agents.first { $0.id == id }?.name ?? id)
-                    .id(id)
-            }
             if chat.secret && model.state(for: chat) != "ready" {
                 Text(model.state(for: chat) == "closed" ? "Secret Chat closed" : "Waiting for key exchange…")
                     .font(.caption).padding()
@@ -317,8 +313,17 @@ struct TelegramChatDetailView: View {
         .navigationTitle(chat.displayTitle)
         .toolbar {
             ToolbarItem(placement: .automatic) {
-                Button("Chat settings") { showOptions = true }
+                HStack(spacing: 4) {
+                    if let id = linkedAgent, model.recordingChat == nil {
+                        OpenTalkButton(agentID: id, name: model.agents.first { $0.id == id }?.name ?? id)
+                    }
+                    TelegramAutoplayIndicator(chat: chat)
+                    Button { showOptions = true } label: {
+                        Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Chat settings")
                     .disabled(model.recordingChat != nil)
+                }
             }
         }
         .sheet(isPresented: $showOptions) {
@@ -418,8 +423,13 @@ struct TelegramPhoto: View {
         .sheet(isPresented: $expanded) {
             VStack {
                 Button("Close") { expanded = false }
-                AsyncImage(url: file) { image in image.resizable().scaledToFit() }
-                    placeholder: { ProgressView() }
+                AsyncImage(url: file) { phase in
+                    switch phase {
+                    case .success(let image): image.resizable().scaledToFit()
+                    case .failure: Button("Retry photo") { expanded = false; load() }
+                    default: ProgressView()
+                    }
+                }
             }
         }
     }
@@ -432,6 +442,17 @@ struct TelegramPhoto: View {
                 if path.isEmpty { failed = true }
                 else { file = URL(fileURLWithPath: path) }
             }
+        }
+    }
+}
+
+struct TelegramAutoplayIndicator: View {
+    let chat: TelegramChatRow
+    @State var model = AppViewModel.shared
+
+    var body: some View {
+        if !chat.secret && model.autoplayChats.contains(chat.id) {
+            Text("🔊").font(.caption).accessibilityLabel("Voice message autoplay on")
         }
     }
 }
@@ -451,7 +472,7 @@ struct TelegramChatSettings: View {
                         Section("Inbox link") { InboxLinkOptions(chat: chat) }
                     }
                     Section("Voice notes") {
-                        Toggle("Autoplay new voice notes", isOn: Binding(
+                        Toggle("Auto-play voice messages", isOn: Binding(
                             get: { model.autoplayChats.contains(chat.id) },
                             set: { model.setAutoplay($0, chat: chat.id) }
                         ))
@@ -473,7 +494,7 @@ struct TelegramChatSettings: View {
                                 model.linkAgent(agent, to: chat.id)
                                 presented = false
                             }.disabled(model.callActive)
-                            Text("Only Talk and Hold to talk use this link. Messages and recordings stay in Telegram.")
+                            Text("Talk opens the linked agent. Text and voice notes stay in Telegram.")
                                 .font(.caption)
                         }
                     }

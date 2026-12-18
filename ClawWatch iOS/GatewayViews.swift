@@ -191,106 +191,208 @@ struct GatewayStatus: View {
     }
 }
 
-/// Voice belongs to the displayed agent. Never retarget a running call or
-/// use the global default when a chat explicitly selects the gateway default.
+/// The visible surface owns only its agent's conversation. Never redirect a
+/// running call if the roster or a linked Telegram chat changes.
 struct AgentVoiceControls: View {
     let agentID: String
-    var linkedName: String? = nil
     var openChat: (() -> Void)? = nil
-
     private let voice = LiveVoiceService.shared
     @Environment(\.scenePhase) private var phase
-    @GestureState private var pressing = false
+    @GestureState private var touching = false
+    @State private var pressedAt: Date?
+    @State private var cancelling = false
+
     private var mine: Bool { voice.conversationAgentID == agentID }
     private var active: Bool { mine && voice.callActive }
-    private var handsFree: Bool { active && !voice.inputMode.pushToTalk }
-    private var status: String {
-        if voice.state == .connecting { return "Connecting…" }
-        if voice.isSpeaking { return "Speaking" }
-        switch voice.inputMode {
-        case .held: return "Mic on"
-        case .released: return "Mic off"
-        case .handsFree: return "Listening"
-        case .muted: return "Muted"
+    private var live: Bool { active && !voice.inputMode.pushToTalk }
+    private var connecting: Bool { active && voice.state == .connecting }
+    private var recording: Bool { active && voice.inputMode == .held }
+    private var sending: Bool { active && voice.turn.sending }
+    private var speaking: Bool { active && voice.isSpeaking }
+    private var muted: Bool { live && voice.inputMode == .muted }
+    private var compact: Bool {
+        #if os(watchOS)
+        true
+        #else
+        false
+        #endif
+    }
+    private var diameter: CGFloat { compact ? 66 : 174 }
+    private var color: Color {
+        if cancelling || muted { return .gray }
+        if connecting || sending { return .orange }
+        if recording { return .pink }
+        if speaking { return .blue }
+        return .teal
+    }
+    private var headline: String {
+        if cancelling { return "Release to cancel" }
+        if connecting { return recording && !voice.turn.latched ? "Keep holding…" : "Connecting…" }
+        if sending { return "Sending…" }
+        if recording { return voice.turn.latched ? "Tap to send" : "Release to send" }
+        if muted { return "Muted" }
+        if speaking { return "Speaking…" }
+        if live { return "Listening…" }
+        return "Tap or hold to talk"
+    }
+    private var hint: String {
+        if cancelling { return "Slide back to keep recording" }
+        if connecting { return "Wait for the microphone" }
+        if sending { return "Microphone off" }
+        if live { return muted ? "Tap to unmute" : "Live · Tap to mute" }
+        if recording {
+            if !voice.turn.latched { return "Slide away to cancel" }
+            return voice.turn.autoSend ? "Sends after a 1.5 s pause" : "Recording · Tap when ready"
         }
+        if speaking { return "Microphone off" }
+        return voice.turn.autoSend ? "Tap for auto-send, or hold and release" : "Tap to record, tap again to send"
     }
 
     var body: some View {
-        VStack(spacing: 6) {
-            if let linkedName { Text("Telegram text · Voice with " + linkedName).font(.caption) }
-            #if os(iOS)
-            if PTTChannelService.shared.isJoined {
-                Button("Leave system Push-to-Talk") { PTTChannelService.shared.leave() }
-            } else { actions }
-            #else
-            actions
-            #endif
+        #if os(iOS)
+        if PTTChannelService.shared.isJoined || PTTChannelService.shared.isJoining {
+            ContentUnavailableView("System Push-to-Talk", systemImage: "waveform",
+                description: Text("Use the system button to talk, or turn it off in Settings to use this microphone."))
+        } else { surface }
+        #else
+        surface
+        #endif
+    }
+
+    private var surface: some View {
+        VStack(spacing: compact ? 4 : 14) {
+            if voice.callActive && !mine {
+                Text("Another voice session is active.").font(.caption)
+                Button("End other session") { voice.stop() }.tint(.red)
+            } else {
+                if !compact { Spacer(minLength: 0) }
+                microphone
+                Text(headline).font(compact ? .headline : .title2.bold())
+                if !compact || recording || live {
+                    Text(hint).font(compact ? .caption2 : .subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                if mine, let error = voice.lastError {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                } else if active {
+                    if let notice = voice.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                    if !voice.userTranscript.isEmpty {
+                        Text(voice.userTranscript).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    if !voice.assistantTranscript.isEmpty {
+                        Text(voice.assistantTranscript).font(compact ? .caption : .body).lineLimit(compact ? 3 : 5)
+                    }
+                }
+                if !compact { Spacer(minLength: 0) }
+                actions
+                    #if os(watchOS)
+                    .controlSize(.small)
+                    #endif
+            }
+            if let openChat { Button("Chat", action: openChat) }
         }
-        .onChange(of: pressing) { _, down in
-            if down, phase == .active { voice.beginConversation(agentID: agentID, holding: true) }
-            else if mine { voice.releaseHold() }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: touching) { _, down in
+            // Cancelled gestures do not call onEnded. Never leave an open mic.
+            if !down && pressedAt != nil { cancelPress() }
         }
         .onChange(of: phase) { _, next in
-            if next != .active && mine { voice.releaseHold() }
+            if next != .active && recording { cancelPress() }
         }
-        .onDisappear { if mine { voice.stop() } }
+        .onDisappear {
+            pressedAt = nil
+            cancelling = false
+            if mine { voice.stop() }
+        }
+    }
+
+    private var microphone: some View {
+        let level = active && voice.inputMode.captures ? voice.turn.level : 0
+        return ZStack {
+            Circle().fill(color.opacity(0.10)).scaleEffect(1.18 + level * 0.17)
+            Circle().stroke(color.opacity(0.32), lineWidth: 1.5).scaleEffect(1.09 + level * 0.09)
+            Circle().fill(color.gradient)
+            Image(systemName: cancelling ? "xmark" : muted ? "mic.slash.fill" :
+                  recording && voice.turn.latched ? "paperplane.fill" : "mic.fill")
+                .font(.system(size: diameter * 0.39, weight: .medium))
+                .foregroundStyle(.white)
+        }
+        .frame(width: diameter, height: diameter)
+        .animation(.easeOut(duration: 0.12), value: level)
+        .padding(compact ? 10 : 32)
+        .contentShape(Circle())
+        .gesture(DragGesture(minimumDistance: 0)
+            .updating($touching) { _, down, _ in down = true }
+            .onChanged { value in
+                startPress()
+                cancelling = movedAway(value.translation)
+            }
+            .onEnded { value in finishPress(cancel: movedAway(value.translation)) })
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(headline)
+        .accessibilityHint(hint)
+        .accessibilityAction { startPress(); finishPress(cancel: false) }
     }
 
     @ViewBuilder private var actions: some View {
-        if voice.callActive && !mine {
-            Button("End other voice session") { voice.stop() }.tint(.red)
-            if let openChat { Button("Chat", action: openChat) }
+        if live {
+            Button("End Live") { voice.stop() }.buttonStyle(.borderedProminent).tint(.red)
+        } else if recording {
+            Button("Cancel") { cancelPress() }.buttonStyle(.bordered).tint(.red)
         } else {
-            #if os(watchOS)
-            if !handsFree { holdButton }
-            #endif
             HStack {
-                if handsFree {
-                    Button(voice.inputMode == .muted ? "Unmute" : "Mute") { voice.toggleMute() }
-                        .disabled(voice.state != .live)
-                } else {
-                    Button("Talk") { voice.beginConversation(agentID: agentID, holding: false) }
-                        .disabled(pressing)
-                        .tint(.blue)
-                    #if os(iOS)
-                    holdButton
-                    #endif
+                Button {
+                    voice.turn.autoSend.toggle()
+                } label: {
+                    if compact {
+                        Text(voice.turn.autoSend ? "Auto ✓" : "Auto")
+                    } else {
+                        Label("Auto-send", systemImage: voice.turn.autoSend ? "checkmark.circle.fill" : "circle")
+                    }
                 }
-                if active {
-                    Button("End") { voice.stop() }.tint(.red)
-                } else if let openChat {
-                    Button("Chat", action: openChat)
-                }
+                .accessibilityLabel("Auto-send after a pause")
+                .accessibilityValue(voice.turn.autoSend ? "On" : "Off")
+                .tint(voice.turn.autoSend ? .teal : .secondary)
+                Button("Live") { voice.beginConversation(agentID: agentID, holding: false) }
+                    .buttonStyle(.borderedProminent).tint(.teal)
             }
             .buttonStyle(.bordered)
-            #if os(iOS)
-            .controlSize(.large)
-            #endif
-            if mine, let error = voice.lastError {
-                Text(error).font(.caption).foregroundStyle(.red)
-            } else if active {
-                Text(status).font(.caption.bold()).foregroundStyle(.secondary)
-                if let notice = voice.notice { Text(notice).font(.caption) }
-                if !voice.userTranscript.isEmpty { Text(voice.userTranscript).font(.caption).lineLimit(2) }
-                if !voice.assistantTranscript.isEmpty { Text(voice.assistantTranscript).lineLimit(3) }
+            .disabled(sending || pressedAt != nil)
+            if active { Button("End session") { voice.stop() }.font(.caption) }
+        }
+    }
+
+    private func movedAway(_ delta: CGSize) -> Bool {
+        hypot(delta.width, delta.height) > (compact ? 44 : 88)
+    }
+
+    private func startPress() {
+        guard pressedAt == nil, !sending, phase == .active else { return }
+        pressedAt = Date()
+        if !live && !recording { voice.beginConversation(agentID: agentID, holding: true) }
+    }
+
+    private func finishPress(cancel: Bool) {
+        guard let start = pressedAt else { return }
+        pressedAt = nil
+        cancelling = false
+        guard active else { return }
+        if live {
+            if !cancel { voice.toggleMute() }
+        } else if recording {
+            if cancel { voice.stop() }
+            else if voice.turn.latched || voice.turn.lift(after: Date().timeIntervalSince(start)) == .send {
+                voice.releaseHold()
             }
         }
     }
 
-    private var holdButton: some View {
-        VStack(spacing: 3) {
-            #if os(watchOS)
-            Image(systemName: "mic.fill").font(.title3)
-            #endif
-            Text(pressing ? (voice.state == .connecting ? "Keep holding…" : "Release to finish") : "Hold to talk")
-                .font(.headline)
-        }
-        .frame(maxWidth: .infinity, minHeight: openChat == nil ? 46 : 72)
-        .background(pressing ? Color.red.opacity(0.25) : Color.blue.opacity(0.2), in: Capsule())
-        .contentShape(Capsule())
-        .gesture(DragGesture(minimumDistance: 0).updating($pressing) { _, value, _ in value = true })
-        .accessibilityAddTraits(.isButton)
-        .accessibilityHint("Keep pressing to speak. Release to stop the microphone.")
+    private func cancelPress() {
+        pressedAt = nil
+        cancelling = false
+        if recording { voice.stop() }
     }
 }
 
@@ -302,6 +404,7 @@ struct GatewayConversation: View {
     @State private var draft = ""
     @Environment(\.scenePhase) private var phase
     @State private var showPrivacy = false
+    @State private var showTalk = false
 
     #if os(watchOS)
     @State private var typing = false
@@ -325,6 +428,7 @@ struct GatewayConversation: View {
             #endif
         }
         .navigationTitle(name)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             #if os(watchOS)
             if typing {
@@ -333,7 +437,8 @@ struct GatewayConversation: View {
                 }
             }
             #else
-            Button("Saved chat") { showPrivacy = true }
+            Button("Talk", systemImage: "waveform") { showTalk = true }
+            Button("Saved chat", systemImage: "info.circle") { showPrivacy = true }
             #endif
         }
         .alert("Chat privacy", isPresented: $showPrivacy) {
@@ -349,7 +454,9 @@ struct GatewayConversation: View {
             Button("Close", role: .cancel) {}
         } message: { Text(ChatPrivacy.gatewayNotice) }
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $showTalk) {
+            LiveVoiceView(isPresented: $showTalk, agentLabel: name, suggestedAgentID: agentID, grouped: true)
+        }
         #endif
         .onAppear { connect() }
         .onDisappear { chat.close() }
@@ -396,9 +503,6 @@ struct GatewayConversation: View {
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 6) {
-                #if os(iOS)
-                AgentVoiceControls(agentID: agentID)
-                #endif
                 composer
             }
             .padding(.horizontal)

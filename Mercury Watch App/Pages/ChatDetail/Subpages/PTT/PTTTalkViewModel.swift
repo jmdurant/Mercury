@@ -18,7 +18,6 @@ class PTTTalkViewModel {
     }
 
     var state: TalkState = .idle
-    var isAutoPlayOn: Bool
     var isLiftToSpeakOn: Bool
     var isWristRecording: Bool = false
     var hasPermission: Bool = false
@@ -33,7 +32,6 @@ class PTTTalkViewModel {
     /// glance doesn't cut the message; a raise before it fires cancels
     static let wristLowerDebounce: TimeInterval = 1.0
 
-    let chatId: Int64
     let sendService: SendMessageService
 
     private var recorder: RecorderService?
@@ -47,10 +45,8 @@ class PTTTalkViewModel {
     private var wristIsUp = true
     private var wristLowerWork: DispatchWorkItem?
 
-    init(chatId: Int64, sendService: SendMessageService) {
-        self.chatId = chatId
+    init(sendService: SendMessageService) {
         self.sendService = sendService
-        self.isAutoPlayOn = PTTStore.isPTTChat(chatId)
         self.isLiftToSpeakOn = PTTStore.isLiftToSpeakEnabled
     }
 
@@ -76,11 +72,6 @@ class PTTTalkViewModel {
         }
         if canRetrySend { discardRecording() }
         runtimeSession.stop()
-    }
-
-    func toggleAutoPlay(_ enabled: Bool) {
-        isAutoPlayOn = enabled
-        PTTStore.setPTTChat(chatId, enabled: enabled)
     }
 
     func toggleLiftToSpeak(_ enabled: Bool) {

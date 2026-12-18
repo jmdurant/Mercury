@@ -34,7 +34,6 @@ struct WatchAgentConversation: View {
     var body: some View {
         List {
             Section {
-                Text(agentName).font(.headline)
                 if active && voice.conversationAgentID == nil {
                     Button("End hands-free") { voice.stop() }.tint(.red)
                 } else if selectedAgent.isEmpty && (chatId != nil || voice.backend == .custom) {
@@ -69,6 +68,7 @@ struct WatchAgentConversation: View {
                 }
             }
         }
-        .navigationTitle("Agent voice")
+        .navigationTitle(agentName.isEmpty ? "Talk" : agentName)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

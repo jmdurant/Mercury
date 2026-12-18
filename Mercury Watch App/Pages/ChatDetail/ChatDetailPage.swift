@@ -13,7 +13,8 @@ struct ChatDetailPage: View {
     @State private var vm: ChatDetailViewModel
     
     @State private var showLiveVoice = false
-    @State private var showInboxLink = false
+    @State private var showChatSettings = false
+    @Bindable private var autoplay = PTTStore.shared
 
     init(chatId: Int64) {
         let model: ChatDetailViewModel = AppState.shared.isMock
@@ -109,7 +110,12 @@ struct ChatDetailPage: View {
                             .font(.caption2)
                             .foregroundStyle(.green)
                     }
-                    Text(vm.chatName ?? "")
+                    Text(vm.chatName ?? "").lineLimit(1)
+                    if vm.chatType != nil && !vm.isSecretChat && autoplay.shouldAutoPlay(in: vm.chatId) {
+                        Image(systemName: "speaker.wave.2.fill")
+                            .font(.caption2).foregroundStyle(.green)
+                            .accessibilityLabel("Voice message autoplay on")
+                    }
                 }
                 .foregroundStyle(.white)
             }
@@ -172,8 +178,24 @@ struct ChatDetailPage: View {
                 )
             }
         }
-        .sheet(isPresented: $showInboxLink) {
-            NavigationStack { InboxLinkOptions(chatID: vm.chatId) }
+        .sheet(isPresented: $showChatSettings) {
+            NavigationStack {
+                List {
+                    if vm.chatType != nil && !vm.isSecretChat {
+                        Section {
+                            Toggle("Auto-play voice messages", isOn: $autoplay[vm.chatId])
+                        } footer: {
+                            if !autoplay.isAutoPlayEnabled {
+                                Text("Autoplay is paused in Settings → Walkie-Talkie.")
+                            }
+                        }
+                    }
+                    if vm.canLink {
+                        NavigationLink("Inbox link") { InboxLinkOptions(chatID: vm.chatId) }
+                    }
+                }
+                .navigationTitle("Chat settings")
+            }
         }
         .sheet(isPresented: $showLiveVoice) {
             NavigationStack {
@@ -186,10 +208,7 @@ struct ChatDetailPage: View {
         }
         .sheet(isPresented: $vm.showPTTView) {
             if let sendService = vm.sendService {
-                PTTTalkSubpage(
-                    vm: PTTTalkViewModel(chatId: vm.chatId, sendService: sendService),
-                    isPresented: $vm.showPTTView
-                )
+                PTTTalkSubpage(vm: PTTTalkViewModel(sendService: sendService))
             }
         }
         .sheet(isPresented: $vm.showSearchView) {
@@ -254,8 +273,8 @@ struct ChatDetailPage: View {
     
     @ViewBuilder
     func toolbarActions() -> some View {
-        if vm.canLink {
-            Button("Inbox link", systemImage: "link") { showInboxLink = true }
+        if vm.chatType != nil && !vm.isSecretChat {
+            Button("Chat settings", systemImage: "ellipsis.circle") { showChatSettings = true }
         }
         if vm.canLink, let agent = OpenClawNodeService.shared.inboxAgent(for: vm.chatId) {
             Button(agent.name, systemImage: "waveform") { showLiveVoice = true }
@@ -287,7 +306,7 @@ struct ChatDetailPage: View {
         }
 
         if !vm.isSecretChat && (vm.canSendVoiceNotes ?? false) {
-            Button("Voice notes", systemImage: "antenna.radiowaves.left.and.right") {
+            Button("Walkie-Talkie", systemImage: "mic.and.signal.meter") {
                 vm.showPTTView = true
             }
         }

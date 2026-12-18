@@ -31,10 +31,10 @@ struct PushToTalkAgentIntent: AppIntent {
             if LiveVoiceService.shared.callActive { return "End your active voice session first." }
             let agentId = LiveVoiceService.shared.defaultAgentId
             ptt.join(agentId: agentId, agentName: agentId.isEmpty ? "Agent" : agentId)
-            return "Push-to-Talk ready — hold the Talk button."
+            return "Joining Push-to-Talk. Use the system button to talk."
             #else
             LiveVoiceService.shared.showPushToTalk = true
-            return "Use Hold to talk on your Watch."
+            return "Tap or hold the microphone on your Watch."
             #endif
         }
         return .result(dialog: "\(message)")

@@ -11,11 +11,6 @@ final class CMMotionManager {
     func stopDeviceMotionUpdates() {}
 }
 struct LoggerService { init(_ type: Any.Type) {} }
-enum PTTStore {
-    static var isLiftToSpeakEnabled = false
-    static func isPTTChat(_ chat: Int64) -> Bool { false }
-    static func setPTTChat(_ chat: Int64, enabled: Bool) {}
-}
 enum HapticService {
     static var starts = 0, accepted = 0
     static func pttTalkStarted() { starts += 1 }
@@ -42,9 +37,35 @@ final class SendMessageService {
 }
 
 @main struct WalkieCases {
+    static func testAutoplay() {
+        let suite = "mercury.autoplay.tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first: Int64 = -1002345678912
+        let other: Int64 = 9876543210
+        let fresh = PTTStore(defaults: defaults)
+        precondition(fresh.isAutoPlayEnabled && !fresh.shouldAutoPlay(in: first))
+
+        // Retain chats previously selected via the antenna.
+        defaults.set([first], forKey: "pttChatIds")
+        let store = PTTStore(defaults: defaults)
+        precondition(store.shouldAutoPlay(in: first) && !store.shouldAutoPlay(in: other))
+        store[other] = true
+        store[first] = false
+        store.isAutoPlayEnabled = false
+        let reopened = PTTStore(defaults: defaults)
+        precondition(reopened[other] && !reopened.shouldAutoPlay(in: other))
+        reopened.isAutoPlayEnabled = true
+        precondition(reopened.shouldAutoPlay(in: other) && !reopened.shouldAutoPlay(in: first))
+        reopened.clearAll()
+        precondition(PTTStore(defaults: defaults).chatCount == 0)
+        print("PASS: Telegram voice autoplay selections, persistence and Watch master switch")
+    }
+
     @MainActor static func main() async throws {
+        testAutoplay()
         let sender = SendMessageService()
-        let vm = PTTTalkViewModel(chatId: 1, sendService: sender)
+        let vm = PTTTalkViewModel(sendService: sender)
         await vm.onAppear()
         vm.startTalking()
         precondition(vm.state == .idle && vm.errorMessage != nil && HapticService.starts == 0)

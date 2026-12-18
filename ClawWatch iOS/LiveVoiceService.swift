@@ -379,12 +379,14 @@ final class LiveVoiceService: NSObject {
         startCall(agentID: agentId?.isEmpty == false ? agentId! : defaultAgentId, inConversation: false, holding: false)
     }
 
+    let turn = VoiceTurn()
     private(set) var conversationAgentID: String?
     private(set) var inputMode: ConversationInput = .handsFree
     private var releaseTimeout: DispatchWorkItem?
     var callActive: Bool { state == .connecting || state == .live }
 
     func beginConversation(agentID: String, holding: Bool) {
+        guard !turn.sending else { return }
         if callActive {
             guard conversationAgentID == agentID, inputMode == .released else { return }
             setInput(holding ? .held : .handsFree)
@@ -410,6 +412,7 @@ final class LiveVoiceService: NSObject {
         releaseTimeout?.cancel()
         releaseTimeout = nil
         inputMode = mode
+        if !mode.captures { turn.updateLevel(0) }
         lastActivityAt = Date()
         if mode.captures {
             do { try startCapture() }
@@ -417,7 +420,9 @@ final class LiveVoiceService: NSObject {
         } else {
             detachMicrophone()
             // Leave playback and the same relay running for the agent's answer.
-            if let relay { relay.finishInputTurn() }
+            if mode == .released {
+                turn.submit(to: relay) { ws?.sendData($0) }
+            } else if let relay { relay.finishInputTurn() }
             else { ws?.sendData(ConversationInput.silence(sampleRate: 16000)) }
             if mode == .released && state == .live { expireReleasedCall() }
         }
@@ -471,6 +476,7 @@ final class LiveVoiceService: NSObject {
     }
 
     private func tearDown(finalState: State) {
+        turn.reset()
         releaseTimeout?.cancel()
         releaseTimeout = nil
         inputMode = .handsFree
@@ -703,12 +709,23 @@ final class LiveVoiceService: NSObject {
 
     private func sendCaptured(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter,
                               format: AVAudioFormat, generation: UUID) {
-        let isSpeaking = rms(of: buffer) > voiceRMSThreshold
+        let level = Double(rms(of: buffer))
+        let isSpeaking = level > Double(voiceRMSThreshold)
         guard let converted = convert(buffer, using: converter, to: format),
               let data = pcmData(from: converted) else { return }
         // State and the silence clock are shared with socket callbacks on main.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.state == .live, self.inputMode.captures, self.captureGeneration == generation else { return }
+            self.turn.updateLevel(level)
+            if self.inputMode == .held {
+                switch self.turn.capture(data, rms: level, sampleRate: Int(format.sampleRate)) {
+                case .keepListening: break
+                case .send: self.releaseHold()
+                case .tooLong: self.fail("Recording reached one minute. Try a shorter message.")
+                case .noSpeech: self.fail("No speech detected. Tap to try again.")
+                }
+                return
+            }
             if self.autoStopOnSilence {
                 if isSpeaking {
                     self.lastActivityAt = Date()

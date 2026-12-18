@@ -20,7 +20,7 @@ struct MessageRow: Identifiable {
     let attributedText: AttributedString?
     let date: Foundation.Date
     let isOutgoing: Bool
-    let photoFile: File?
+    let photo: Photo?
     let voiceFile: File?
     let voiceDuration: Int
     let buttonRows: [[InlineKeyboardButton]]
@@ -33,7 +33,6 @@ final class ChatDetailStore: TDLibManagerProtocol {
     let chatId: Int64
     var messages: [MessageRow] = []
     private var deleted = Set<Int64>()
-    var photoCache: [Int: UIImage] = [:]
     var sendService: SendMessageService?
     var autoDelete = 0
     var privacyBusy = false
@@ -81,7 +80,6 @@ final class ChatDetailStore: TDLibManagerProtocol {
 
     // Push-to-talk (walkie-talkie)
     var isRecording = false
-    var isPTTChat = false
     private var recorder: RecorderService?
     private var recURL: URL?
 
@@ -89,14 +87,12 @@ final class ChatDetailStore: TDLibManagerProtocol {
     var playingMessageId: Int64?
     var loadingVoiceMessageId: Int64?
     private var activePlayer: PlayerService?
-    private var loadingPhotoIds: Set<Int> = []
 
     // Agent live voice — only offered in assistant chats
     let isAssistantChat: Bool
 
     init(chatId: Int64) {
         self.chatId = chatId
-        self.isPTTChat = PTTStore.isPTTChat(chatId)
         self.isAssistantChat = AutoResponderStore.isAssistantChat(chatId)
         TDLibManager.shared.subscribe(self)
     }
@@ -123,7 +119,6 @@ final class ChatDetailStore: TDLibManagerProtocol {
             Task { @MainActor in
                 self.deleted.formUnion(deleted)
                 for row in messages where deleted.contains(row.id) {
-                    if let file = row.photoFile { photoCache[file.id] = nil }
                     if playingMessageId == row.id || loadingVoiceMessageId == row.id { stopVoicePlayback() }
                 }
                 messages.removeAll { deleted.contains($0.id) }
@@ -165,7 +160,7 @@ final class ChatDetailStore: TDLibManagerProtocol {
             attributedText: parsed.attributedText,
             date: old.date,
             isOutgoing: old.isOutgoing,
-            photoFile: parsed.photoFile,
+            photo: parsed.photo,
             voiceFile: parsed.voiceFile,
             voiceDuration: parsed.voiceDuration,
             buttonRows: old.buttonRows)   // reply markup isn't in a content edit
@@ -174,7 +169,7 @@ final class ChatDetailStore: TDLibManagerProtocol {
     private static func extractContent(_ content: MessageContent) -> (
         text: String,
         attributedText: AttributedString?,
-        photoFile: File?,
+        photo: Photo?,
         voiceFile: File?,
         voiceDuration: Int
     ) {
@@ -183,10 +178,10 @@ final class ChatDetailStore: TDLibManagerProtocol {
             let attr = msg.text.entities.isEmpty ? nil : msg.text.attributedString
             return (msg.text.text, attr, nil, nil, 0)
         case .messagePhoto(let msg):
-            let file = msg.photo.sizes.last?.photo
+            guard !msg.isSecret else { return ("Disappearing media", nil, nil, nil, 0) }
             let caption = msg.caption.text
             let attr = msg.caption.entities.isEmpty ? nil : msg.caption.attributedString
-            return (caption, attr, file, nil, 0)
+            return (caption, attr, msg.photo, nil, 0)
         case .messageVoiceNote(let msg):
             let caption = msg.caption.text
             let attr = msg.caption.entities.isEmpty ? nil : msg.caption.attributedString
@@ -200,7 +195,7 @@ final class ChatDetailStore: TDLibManagerProtocol {
         if m.protectAttachment {
             return MessageRow(id: m.id, text: "Disappearing media", attributedText: nil,
                               date: Foundation.Date(timeIntervalSince1970: TimeInterval(m.date)),
-                              isOutgoing: m.isOutgoing, photoFile: nil, voiceFile: nil, voiceDuration: 0,
+                              isOutgoing: m.isOutgoing, photo: nil, voiceFile: nil, voiceDuration: 0,
                               buttonRows: [], protectedMedia: true)
         }
         let parsed = Self.extractContent(m.content)
@@ -210,22 +205,10 @@ final class ChatDetailStore: TDLibManagerProtocol {
             attributedText: parsed.attributedText,
             date: Foundation.Date(timeIntervalSince1970: TimeInterval(m.date)),
             isOutgoing: m.isOutgoing,
-            photoFile: parsed.photoFile,
+            photo: parsed.photo,
             voiceFile: parsed.voiceFile,
             voiceDuration: parsed.voiceDuration,
             buttonRows: InlineButtonService.buttons(for: m))
-    }
-
-    @MainActor func loadPhotoIfNeeded(_ file: File) {
-        guard photoCache[file.id] == nil, !loadingPhotoIds.contains(file.id) else { return }
-        loadingPhotoIds.insert(file.id)
-        Task {
-            let image = await FileService.getImage(for: file)
-            await MainActor.run {
-                self.loadingPhotoIds.remove(file.id)
-                if let image, self.messages.contains(where: { $0.photoFile?.id == file.id }) { self.photoCache[file.id] = image }
-            }
-        }
     }
 
     @MainActor func toggleVoicePlayback(for row: MessageRow) {
@@ -281,14 +264,9 @@ final class ChatDetailStore: TDLibManagerProtocol {
             // Surface the bot's callback answer as a transient system row
             messages.append(MessageRow(id: Int64.random(in: Int64.min ... -1),
                                        text: toast, attributedText: nil, date: Foundation.Date(),
-                                       isOutgoing: false, photoFile: nil, voiceFile: nil,
+                                       isOutgoing: false, photo: nil, voiceFile: nil,
                                        voiceDuration: 0, buttonRows: []))
         }
-    }
-
-    func togglePTT() {
-        isPTTChat.toggle()
-        PTTStore.setPTTChat(chatId, enabled: isPTTChat)
     }
 
     /// Press-and-hold to talk: start recording a voice note.
@@ -453,6 +431,7 @@ struct ChatDetailScreen: View {
     let canMatchByTitle: Bool
     let canLink: Bool
     @State private var showInboxLink = false
+    @Bindable private var autoplay = PTTStore.shared
 
     private var groupedAgent: OpenClawNodeService.OCAgent? {
         canLink && store.allowAutomation ? node.inboxAgent(for: store.chatId) : nil
@@ -549,11 +528,6 @@ struct ChatDetailScreen: View {
                     GatewayConversation(agentID: agent.id, name: agent.name)
                 }.disabled(LiveVoiceService.shared.callActive)
             }
-            if let agent = linkedAgent, !store.isRecording {
-                AgentVoiceControls(agentID: agent.id, linkedName: agent.name)
-                    .id(agent.id)
-                    .padding(.horizontal)
-            }
             if let status = store.secretStatus {
                 Text(status).font(.caption).padding()
             } else {
@@ -580,9 +554,9 @@ struct ChatDetailScreen: View {
                     .toolbar { Button("Done") { showInboxLink = false } }
             }
         }
-        .sheet(isPresented: $showLiveVoice) {
+        .fullScreenCover(isPresented: $showLiveVoice) {
             LiveVoiceView(isPresented: $showLiveVoice, chatId: store.chatId,
-                          agentLabel: title, suggestedAgentID: linkedAgent?.id, grouped: groupedAgent != nil)
+                          agentLabel: linkedAgent?.name ?? title, suggestedAgentID: linkedAgent?.id, grouped: groupedAgent != nil)
         }
         .toolbar {
             if isVoiceChat {
@@ -590,25 +564,34 @@ struct ChatDetailScreen: View {
                     Button {
                         showLiveVoice = true
                     } label: {
-                        Image(systemName: "slider.horizontal.3")
+                        Image(systemName: "waveform")
                     }
-                    .accessibilityLabel("Voice settings for \(title)")
+                    .disabled(store.isRecording)
+                    .accessibilityLabel("Talk to " + (linkedAgent?.name ?? title))
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    store.togglePTT()
-                } label: {
-                    Image(systemName: store.isPTTChat
-                          ? "antenna.radiowaves.left.and.right.circle.fill"
-                          : "antenna.radiowaves.left.and.right")
-                        .foregroundStyle(store.isPTTChat ? Color.green : Color.secondary)
+            if (store.allowAutomation && autoplay.shouldAutoPlay(in: store.chatId)) || store.autoDelete != 0 {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 5) {
+                        Text(store.secret ? "🔒 " + title : title).font(.headline).lineLimit(1)
+                        if store.allowAutomation && autoplay.shouldAutoPlay(in: store.chatId) {
+                            Image(systemName: "speaker.wave.2.fill")
+                                .font(.caption).foregroundStyle(.green)
+                                .accessibilityLabel("Voice message autoplay on")
+                        }
+                        if store.autoDelete != 0 {
+                            Image(systemName: "timer").font(.caption).foregroundStyle(.blue)
+                                .accessibilityLabel("Disappearing messages on")
+                        }
+                    }
                 }
-                .disabled(!store.allowAutomation)
-                .accessibilityLabel(store.isPTTChat ? "Disable Telegram voice note autoplay" : "Enable Telegram voice note autoplay")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if store.allowAutomation {
+                        Toggle("Auto-play voice messages", systemImage: "speaker.wave.2",
+                               isOn: $autoplay[store.chatId])
+                    }
                     if canLink && store.allowAutomation {
                         Button("Inbox link", systemImage: "link") { showInboxLink = true }
                     }
@@ -632,8 +615,7 @@ struct ChatDetailScreen: View {
                         }
                     }
                 } label: {
-                    Image(systemName: store.autoDelete == 0 ? "ellipsis.circle" : "timer.circle.fill")
-                        .foregroundStyle(store.autoDelete == 0 ? Color.secondary : Color.blue)
+                    Image(systemName: "ellipsis.circle")
                 }
                 .disabled(store.sendService == nil || store.privacyBusy || store.isRecording || pickedItem != nil || store.secretStatus != nil)
                 .accessibilityLabel("Chat settings and disappearing messages")
@@ -660,8 +642,8 @@ struct ChatDetailScreen: View {
     @ViewBuilder
     private func messageBubble(for row: MessageRow) -> some View {
         VStack(alignment: row.isOutgoing ? .trailing : .leading, spacing: 6) {
-            if let photo = row.photoFile {
-                photoView(for: photo)
+            if let photo = row.photo {
+                TelegramMessagePhoto(photo: photo)
             }
             if row.voiceFile != nil {
                 voiceNoteView(for: row)
@@ -687,23 +669,6 @@ struct ChatDetailScreen: View {
                     Label("Copy Text", systemImage: "doc.on.doc")
                 }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func photoView(for file: File) -> some View {
-        if let image = store.photoCache[file.id] {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: 240, maxHeight: 280)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-        } else {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color.black.opacity(0.08))
-                .frame(width: 180, height: 140)
-                .overlay(ProgressView())
-                .onAppear { store.loadPhotoIfNeeded(file) }
         }
     }
 

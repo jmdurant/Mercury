@@ -8,6 +8,7 @@
 import SwiftUI
 import TDLibKit
 import Gzip
+import ImageIO
 
 
 class FileService {
@@ -39,42 +40,99 @@ class FileService {
         return URL(fileURLWithPath: path)
     }
     
+    // A LocalFile path can refer to a partial download, or to a cache entry
+    // that iOS evicted after TDLib supplied the message.
+    private static func readablePath(_ file: File) -> String? {
+        let local = file.local
+        guard local.isDownloadingCompleted, local.path.hasPrefix("/") else { return nil }
+        let manager = FileManager.default
+        let url = URL(fileURLWithPath: local.path).resolvingSymlinksInPath().standardizedFileURL
+        let roots = manager.urls(for: .cachesDirectory, in: .userDomainMask) + [manager.temporaryDirectory]
+        // TDLib and Foundation can spell the same container /private/var or /var.
+        guard roots.contains(where: {
+            url.pathComponents.starts(with: $0.resolvingSymlinksInPath().standardizedFileURL.pathComponents)
+        }), manager.isReadableFile(atPath: url.path),
+           let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+           values.isRegularFile == true, (values.fileSize ?? 0) > 0 else { return nil }
+        return url.path
+    }
+
     static func getPath(for file: File) async -> String? {
+        if let path = readablePath(file) { return path }
+        return await downloadPath(for: file.id)
+    }
 
-        var filePath = file.local.path
+    private static func downloadPath(for id: Int, timeout: Duration? = nil) async -> String? {
+        guard !Task.isCancelled, let client = TDLibManager.shared.client else { return nil }
 
-        if filePath.isEmpty {
-            do {
-                let fileID = file.id
-                guard let file = try await TDLibManager.shared.client?.downloadFile(
-                    fileId: fileID,
-                    limit: 0,
-                    offset: 0,
-                    priority: 4,
-                    synchronous: true
-                ) else {
-                    logger.log("Unable to retrive file", level: .error)
-                    return nil
-                }
-
-                filePath = file.local.path
-
-            } catch {
-                logger.log(error, level: .error)
+        // A synchronous TDLib download returns its final result via a callback.
+        // Bound the wait without cancelling another consumer's download of this file.
+        let (results, producer) = AsyncStream<File>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let timer = timeout.map { duration in
+            Task {
+                try await Task.sleep(for: duration)
+                producer.finish()
             }
         }
-
-        // Validate path is within app sandbox
-        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.path ?? ""
-        let tmpDir = FileManager.default.temporaryDirectory.path
-        guard filePath.hasPrefix(cachesDir) || filePath.hasPrefix(tmpDir) else {
-            logger.log("File path outside app sandbox: \(filePath)", level: .error)
-            return nil
+        defer {
+            timer?.cancel()
+            producer.finish()
         }
-
-        return filePath
+        do {
+            try client.downloadFile(fileId: id, limit: 0, offset: 0,
+                                    priority: timeout == nil ? 4 : 16, synchronous: true) { result in
+                if case .success(let downloaded) = result { producer.yield(downloaded) }
+                producer.finish()
+            }
+            for await downloaded in results {
+                guard !Task.isCancelled, client === TDLibManager.shared.client else { return nil }
+                return readablePath(downloaded)
+            }
+        } catch {
+            logger.log("Telegram download failed", level: .error)
+        }
+        return nil
     }
-    
+
+    static func chatPhoto(_ photo: Photo, maxPixels: Int, timeout: Duration = .seconds(20)) async -> UIImage? {
+        // TDLib does not promise an ordering. Prefer an inline-sized variant,
+        // and keep other sizes available when a cached JPEG cannot be decoded.
+        let sizes = photo.sizes.sorted {
+            abs(max($0.width, $0.height) - maxPixels) < abs(max($1.width, $1.height) - maxPixels)
+        }
+        for size in sizes where size.photo.local.isDownloadingCompleted {
+            if Task.isCancelled { return nil }
+            if let path = readablePath(size.photo), let image = decodePhoto(path, maxPixels: maxPixels) {
+                return image
+            }
+        }
+        // Ask for the current TDLib path even when the message claimed a
+        // complete file. A stale or corrupt cache entry also needs recovery.
+        var tried = Set<Int>()
+        let deadline = ContinuousClock.now + timeout
+        for size in sizes {
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard !Task.isCancelled, remaining > .zero else { return nil }
+            guard tried.insert(size.photo.id).inserted,
+                  let path = await downloadPath(for: size.photo.id, timeout: remaining) else { continue }
+            if let image = decodePhoto(path, maxPixels: maxPixels) { return image }
+        }
+        return nil
+    }
+
+    private static func decodePhoto(_ path: String, maxPixels: Int) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels
+        ]
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return nil }
+        return UIImage(cgImage: image)
+    }
+
     static func getLottieJson(for tgsPath: URL) -> Data? {
         let zipPath = tgsPath.deletingPathExtension().appendingPathExtension("zip")
 

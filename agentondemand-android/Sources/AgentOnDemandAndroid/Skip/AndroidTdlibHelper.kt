@@ -36,6 +36,7 @@ import dev.g000sha256.tdl.dto.InputFileLocal
 import dev.g000sha256.tdl.dto.InputPhoto
 import dev.g000sha256.tdl.dto.InputVoiceNote
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import dev.g000sha256.tdl.dto.Message
 import dev.g000sha256.tdl.dto.MessageAnimation
 import dev.g000sha256.tdl.dto.MessageAudio
@@ -462,8 +463,14 @@ object AndroidTdlibHelper {
 
     fun fetchFile(id: Int, callback: (String) -> Unit) {
         scope.launch {
-            val path = runCatching { filePath(id) }.getOrDefault("")
-            mainHandler.post { callback(path) }
+            val path = runCatching {
+                withTimeoutOrNull(20_000L) { filePath(id) }
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { File(it) }
+                    ?.takeIf { it.isFile && it.canRead() && it.length() > 0 }
+                    ?.absolutePath
+            }.getOrNull()
+            mainHandler.post { callback(path.orEmpty()) }
         }
     }
 

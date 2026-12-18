@@ -23,6 +23,7 @@ struct AgentSettingsScreen: View {
     @State private var showWatchScanner = false
     @State private var watchPairStatus = ""
     @State private var voice = LiveVoiceService.shared
+    private let ptt = PTTChannelService.shared
     @State private var voiceBackend = LiveVoiceService.shared.backend
     @State private var voiceModel = LiveVoiceService.shared.talkModel
     @State private var voiceURL: String = LiveVoiceService.shared.endpoint
@@ -119,7 +120,7 @@ struct AgentSettingsScreen: View {
                             .autocorrectionDisabled().textInputAutocapitalization(.never)
                             .onChange(of: defaultAgent) { _, v in voice.defaultAgentId = v }
                     }
-                    Toggle("Auto-stop when quiet", isOn: $autoStop)
+                    Toggle("End Live when quiet", isOn: $autoStop)
                         .onChange(of: autoStop) { _, v in voice.autoStopOnSilence = v }
                     if autoStop {
                         HStack {
@@ -135,6 +136,23 @@ struct AgentSettingsScreen: View {
                     Text(voiceBackend == .openClaw
                          ? "Uses your Gateway connection. Configure OpenAI Talk and sign in or add an API key on OpenClaw. First use may require device approval for voice. Voice history is kept on the Gateway separately from Telegram."
                          : "Uses the original voice server and its saved endpoint/token. Agents load once the node is connected.")
+                }
+
+                Section {
+                    Toggle("System Push-to-Talk", isOn: Binding(
+                        get: { ptt.isJoined || ptt.isJoining },
+                        set: { enabled in
+                            if enabled {
+                                let name = node.agents.first { $0.id == defaultAgent }?.name ?? defaultAgent
+                                ptt.join(agentId: defaultAgent, agentName: name.isEmpty ? "Gateway default" : name)
+                            } else { ptt.leave() }
+                        }))
+                        .disabled(ptt.isJoining || (!ptt.isJoined && (voice.callActive || (voiceBackend == .custom && defaultAgent.isEmpty))))
+                    if let error = ptt.lastError { Text(error).font(.caption).foregroundStyle(.red) }
+                } footer: {
+                    Text(ptt.isJoining ? "Joining…" : ptt.isJoined
+                         ? "System button connected to " + ptt.agentName + ". Turn it off to use the in-app microphone."
+                         : "Use the iPhone system button to reach your default agent from the Lock Screen.")
                 }
 
                 // MARK: Advanced (fallbacks + niche, collapsed)

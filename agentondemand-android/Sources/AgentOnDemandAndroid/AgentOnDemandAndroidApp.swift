@@ -64,7 +64,7 @@ let logger: Logger = Logger(subsystem: "com.doctordurant.agentondemand.android",
             AppViewModel.shared.actionReview.foreground = false
             AppViewModel.shared.finishNote(send: false)
             PlatformTelegram.stopPlaying()
-            AppViewModel.shared.releaseHold()
+            if AppViewModel.shared.inputMode == .held { AppViewModel.shared.stopVoice() }
         }
     }
 

@@ -47,84 +47,66 @@ struct ContentView: View {
 
 struct VoiceTab: View {
     @State var model = AppViewModel.shared
+    @State var selecting = false
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    Circle()
-                        .fill(voiceOrbColor)
-                        .frame(width: 112, height: 112)
-                        .overlay(
-                            Image(systemName: "phone.fill")
-                                .font(.system(size: 40))
-                                .foregroundStyle(.white)
-                        )
-                        .padding(.top, 12)
-
-                    Text(voiceStatusText)
-                        .font(.headline)
-                        .foregroundStyle(model.voiceState == .error ? .red : .secondary)
-                        .multilineTextAlignment(.center)
-
-                    if !model.activeVoiceModel.isEmpty {
-                        Text(model.activeVoiceModel)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if let notice = model.voiceNotice {
-                        Text(notice)
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .multilineTextAlignment(.center)
-                    }
-
-                    AgentVoiceControls(agentID: model.defaultAgentId)
-                        .id(model.defaultAgentId)
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        if !model.agents.isEmpty {
-                            Picker("Agent", selection: $model.defaultAgentId) {
-                                Text("Gateway default").tag("")
-                                ForEach(model.agents) { agent in
-                                    Text(agent.name).tag(agent.id)
-                                }
-                            }
-                            .disabled(model.voiceState == .live || model.voiceState == .connecting)
-                        } else {
-                            TextField("Agent ID (optional)", text: $model.defaultAgentId)
-                                .textFieldStyle(.roundedBorder)
-                                .disabled(model.voiceState == .live || model.voiceState == .connecting)
-                        }
-                    }
-                    .padding()
-                    .background(Color.secondary.opacity(0.08))
-                    .cornerRadius(12)
+            VStack(spacing: 8) {
+                Button(model.agents.first { $0.id == model.defaultAgentId }?.name ??
+                       (model.defaultAgentId.isEmpty ? "Gateway default" : model.defaultAgentId)) {
+                    selecting = true
                 }
-                .padding()
+                .buttonStyle(.bordered)
+                .disabled(model.callActive)
+                if model.voiceBackend == .custom && model.defaultAgentId.isEmpty {
+                    Button("Choose an agent to talk") { selecting = true }
+                } else {
+                    AgentVoiceControls(agentID: model.defaultAgentId).id(model.defaultAgentId)
+                }
             }
-            .navigationTitle("Live Voice")
+            .navigationTitle("Talk")
+        }
+        .sheet(isPresented: $selecting) {
+            NavigationStack {
+                Form {
+                    if !model.agents.isEmpty {
+                        Picker("Voice agent", selection: $model.defaultAgentId) {
+                            Text("Gateway default").tag("")
+                            ForEach(model.agents) { agent in Text(agent.name).tag(agent.id) }
+                        }
+                    } else {
+                        TextField("Agent ID", text: $model.defaultAgentId)
+                    }
+                }
+                .navigationTitle("Voice agent")
+                .toolbar { ToolbarItem(placement: .automatic) { Button("Done") { selecting = false } } }
+            }
         }
     }
+}
 
-    private var voiceOrbColor: Color {
-        switch model.voiceState {
-        case .idle: return .gray
-        case .connecting: return .orange
-        case .live: return model.isAgentSpeaking ? .blue : .green
-        case .error: return .red
-        }
+/// Present one microphone for the linked agent, without changing the
+/// default agent or the Telegram recording destination.
+struct OpenTalkButton: View {
+    let agentID: String
+    let name: String
+    @State var presented = false
+
+    var body: some View {
+        Button("Talk") { presented = true }
+            .accessibilityLabel(Text("Talk to " + name))
+            .fullScreenCover(isPresented: $presented) {
+                VStack(spacing: 8) {
+                    HStack {
+                        Button("Close") { presented = false }
+                        Spacer()
+                        Text(name).font(.headline).lineLimit(1)
+                    }.padding(.horizontal)
+                    AgentVoiceControls(agentID: agentID)
+                }
+                .padding(.vertical)
+            }
     }
-
-    private var voiceStatusText: String {
-        switch model.voiceState {
-        case .idle: return "Ready to talk"
-        case .connecting: return "Connecting…"
-        case .live: return model.isAgentSpeaking ? "Agent speaking…" : "Listening"
-        case .error: return model.voiceLastError ?? "Voice failed. Tap Talk to retry."
-        }
-    }
-
 }
 
 struct GatewaySettings: View {
@@ -297,7 +279,7 @@ struct SettingsTab: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    Toggle("Auto-stop when quiet", isOn: $model.autoStopOnSilence)
+                    Toggle("End Live when quiet", isOn: $model.autoStopOnSilence)
                     if model.autoStopOnSilence {
                         HStack {
                             Slider(value: $model.silenceTimeout, in: 3...30, step: 1)
@@ -423,86 +405,164 @@ struct GatewayEditor: View {
     }
 }
 
-/// The visible conversation owns its call. A Telegram link supplies only the
-/// agent ID. Its message history and voice notes stay in Telegram.
 struct AgentVoiceControls: View {
     let agentID: String
-    var linkedName: String? = nil
-    @State var model = AppViewModel.shared
-    @State var pressing = false
+    @State var voice = AppViewModel.shared
+    @State var pressedAt: Date?
+    @State var cancelling = false
 
-    private var mine: Bool { model.conversationAgentID == agentID }
-    private var active: Bool { mine && model.callActive }
-    private var handsFree: Bool { active && !model.inputMode.pushToTalk }
-    private var status: String {
-        if model.voiceState == .connecting { return "Connecting…" }
-        if model.isAgentSpeaking { return "Speaking" }
-        switch model.inputMode {
-        case .held: return "Mic on"
-        case .released: return "Mic off"
-        case .handsFree: return "Listening"
-        case .muted: return "Muted"
+    private var mine: Bool { voice.conversationAgentID == agentID }
+    private var active: Bool { mine && voice.callActive }
+    private var live: Bool { active && !voice.inputMode.pushToTalk }
+    private var connecting: Bool { active && voice.voiceState == .connecting }
+    private var recording: Bool { active && voice.inputMode == .held }
+    private var sending: Bool { active && voice.turnState.sending }
+    private var speaking: Bool { active && voice.isAgentSpeaking }
+    private var muted: Bool { live && voice.inputMode == .muted }
+    private var compact: Bool { voice.isWatch }
+    private var diameter: CGFloat { compact ? 62 : 160 }
+    private var color: Color {
+        if cancelling || muted { return .gray }
+        if connecting || sending { return .orange }
+        if recording { return .pink }
+        if speaking { return .blue }
+        return .teal
+    }
+    private var headline: String {
+        if cancelling { return "Release to cancel" }
+        if connecting { return recording && !voice.turnState.latched ? "Keep holding…" : "Connecting…" }
+        if sending { return "Sending…" }
+        if recording { return voice.turnState.latched ? "Tap to send" : "Release to send" }
+        if muted { return "Muted" }
+        if speaking { return "Speaking…" }
+        if live { return "Listening…" }
+        return "Tap or hold to talk"
+    }
+    private var hint: String {
+        if cancelling { return "Slide back to keep recording" }
+        if connecting { return "Wait for the microphone" }
+        if sending { return "Microphone off" }
+        if live { return muted ? "Tap to unmute" : "Live · Tap to mute" }
+        if recording {
+            if !voice.turnState.latched { return "Slide away to cancel" }
+            return voice.turnState.autoSend ? "Sends after a 1.5 s pause" : "Recording · Tap when ready"
         }
+        if speaking { return "Microphone off" }
+        return voice.turnState.autoSend ? "Tap for auto-send, or hold and release" : "Tap to record, tap again to send"
     }
 
     var body: some View {
-        VStack(spacing: 6) {
-            if let linkedName {
-                Text("Telegram text · Voice with " + linkedName).font(.caption)
-            }
-            if model.callActive && !mine {
-                Button("End other voice session") { model.stopVoice() }
+        VStack(spacing: compact ? 2 : 14) {
+            if voice.callActive && !mine {
+                Text("Another voice session is active.").font(.caption)
+                Button("End other session") { voice.stopVoice() }.tint(.red)
             } else {
-                // Keep the gesture in the same Compose slot as the call changes
-                // state and captions appear, including the initial connection.
-                VStack(spacing: 4) {
-                    if mine, let error = model.voiceLastError {
-                        Text(error).font(.caption).foregroundStyle(.red)
+                if !compact { Spacer(minLength: 0) }
+                microphone
+                Text(headline).font(compact ? .headline : .title2.bold())
+                if !compact || recording {
+                    Text(hint).font(compact ? .caption2 : .subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                if compact { actions }
+                if mine, let error = voice.voiceLastError {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                } else if active {
+                    if let notice = voice.voiceNotice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                    if !voice.userTranscript.isEmpty {
+                        Text(voice.userTranscript).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
-                    if active {
-                        HStack {
-                            Text(status).font(.caption)
-                            Spacer()
-                            Button("End") { model.stopVoice() }.tint(.red)
-                        }
-                        if let notice = model.voiceNotice { Text(notice).font(.caption) }
-                        if !model.userTranscript.isEmpty { Text(model.userTranscript).lineLimit(2).font(.caption) }
-                        if !model.assistantTranscript.isEmpty { Text(model.assistantTranscript).lineLimit(3) }
+                    if !voice.assistantTranscript.isEmpty {
+                        Text(voice.assistantTranscript).font(compact ? .caption : .body).lineLimit(compact ? 3 : 5)
                     }
                 }
-                HStack(spacing: 12) {
-                    if handsFree {
-                        Button(model.inputMode == .muted ? "Unmute" : "Mute") { model.toggleMute() }
-                            .disabled(model.voiceState != .live)
-                            .buttonStyle(.bordered)
-                    } else {
-                        Button("Talk") { model.beginConversation(agentID: agentID, holding: false) }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(pressing)
-                        Text(pressing ? (model.voiceState == .connecting ? "Keep holding…" : "Release to finish") : "Hold to talk")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .background(pressing ? Color.red.opacity(0.22) : Color.blue.opacity(0.16))
-                            .cornerRadius(24)
-                            .simultaneousGesture(DragGesture(minimumDistance: 0)
-                                .onChanged { _ in
-                                    guard !pressing else { return }
-                                    pressing = true
-                                    model.beginConversation(agentID: agentID, holding: true)
-                                }
-                                .onEnded { _ in
-                                    pressing = false
-                                    if mine { model.releaseHold() }
-                                })
-                    }
+                if !compact {
+                    Spacer(minLength: 0)
+                    actions
                 }
             }
         }
-        .padding(.horizontal)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(compact ? 0 : 16)
         .onDisappear {
-            pressing = false
-            if mine { model.stopVoice() }
+            pressedAt = nil
+            cancelling = false
+            if mine { voice.stopVoice() }
         }
+    }
+
+    private var microphone: some View {
+        let level = active && voice.inputMode.captures ? voice.turnState.level : 0
+        return ZStack {
+            Circle().fill(color.opacity(0.10)).scaleEffect(1.18 + level * 0.17)
+            Circle().fill(color)
+            if cancelling || (recording && voice.turnState.latched) {
+                Image(systemName: cancelling ? "xmark" : "paperplane.fill")
+                    .font(.system(size: diameter * 0.35)).foregroundStyle(.white)
+            } else {
+                Text(live ? (muted ? "Unmute" : "Mute") : recording ? "Hold" : "Talk")
+                    .font(compact ? .headline : .title.bold()).foregroundStyle(.white)
+            }
+        }
+        .frame(width: diameter, height: diameter)
+        .padding(compact ? 4 : 28)
+        .accessibilityLabel(Text(headline))
+        .simultaneousGesture(DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                startPress()
+                cancelling = movedAway(value.translation)
+            }
+            .onEnded { value in finishPress(cancel: movedAway(value.translation)) })
+    }
+
+    @ViewBuilder private var actions: some View {
+        if live {
+            Button("End Live") { voice.stopVoice() }.buttonStyle(.borderedProminent).tint(.red)
+        } else if recording {
+            Button("Cancel") { cancelPress() }.buttonStyle(.bordered)
+        } else {
+            HStack(spacing: 6) {
+                Button((compact ? "Auto" : "Auto-send") + (voice.turnState.autoSend ? " ✓" : "")) {
+                    voice.turn.autoSend.toggle()
+                }.buttonStyle(.bordered)
+                Button("Live") { voice.beginConversation(agentID: agentID, holding: false) }
+                    .buttonStyle(.borderedProminent).tint(.teal)
+            }
+            .disabled(sending || pressedAt != nil)
+            if active { Button("End session") { voice.stopVoice() }.font(.caption) }
+        }
+    }
+
+    private func movedAway(_ delta: CGSize) -> Bool {
+        max(abs(delta.width), abs(delta.height)) > (compact ? 44 : 88)
+    }
+
+    private func startPress() {
+        guard pressedAt == nil, !sending else { return }
+        pressedAt = Date()
+        if !live && !recording { voice.beginConversation(agentID: agentID, holding: true) }
+    }
+
+    private func finishPress(cancel: Bool) {
+        guard let start = pressedAt else { return }
+        pressedAt = nil
+        cancelling = false
+        guard active else { return }
+        if live {
+            if !cancel { voice.toggleMute() }
+        } else if recording {
+            if cancel { voice.stopVoice() }
+            else if voice.turn.latched || voice.turn.lift(after: Date().timeIntervalSince(start)) == .send {
+                voice.releaseHold()
+            }
+        }
+    }
+
+    private func cancelPress() {
+        pressedAt = nil
+        cancelling = false
+        if recording { voice.stopVoice() }
     }
 }
 
@@ -538,7 +598,6 @@ struct GatewayChatScreen: View {
                 .onChange(of: chat.messages.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
                 .onChange(of: chat.reply) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
             }
-            AgentVoiceControls(agentID: agentID)
             HStack {
                 TextField("Message", text: $draft)
                 Button("Send") { if model.chat.send(draft) { draft = "" } }
@@ -546,7 +605,10 @@ struct GatewayChatScreen: View {
             }.padding()
         }
         .navigationTitle(title)
-        .toolbar { ToolbarItem(placement: .automatic) { GatewayPrivacyControl() } }
+        .toolbar {
+            ToolbarItem(placement: .automatic) { OpenTalkButton(agentID: agentID, name: title) }
+            ToolbarItem(placement: .automatic) { GatewayPrivacyControl() }
+        }
         .onAppear { model.openChat(agentID: agentID) }
         .onDisappear { model.chat.close() }
         .onChange(of: model.conversationAgentID) { previous, next in

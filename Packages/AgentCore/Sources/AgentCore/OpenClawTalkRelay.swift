@@ -124,7 +124,27 @@ public final class OpenClawTalkRelay {
         dial(client)
     }
 
+    /// Pace saved microphone turns with gateway acknowledgements. Sending
+    /// the whole recording at once would exceed the relay's in-flight limit.
+    func submitRecording(_ data: Data, offset: Int = 0, completion: @escaping () -> Void) {
+        guard ready, !closing, !closed else { return }
+        let end = min(offset + 48000, data.count)
+        appendAudio(data.subdata(in: offset..<end)) { [weak self] in
+            guard let self else { return }
+            if end < data.count {
+                self.submitRecording(data, offset: end, completion: completion)
+            } else {
+                self.finishInputTurn()
+                completion()
+            }
+        }
+    }
+
     public func appendAudio(_ data: Data) {
+        appendAudio(data, acknowledged: nil)
+    }
+
+    private func appendAudio(_ data: Data, acknowledged: (() -> Void)?) {
         guard ready, !closing, !closed, let sessionId, let contract, !data.isEmpty else { return }
         guard data.count.isMultiple(of: 2), data.count <= 48000,
               audioRequests < 48, audioBytes + data.count <= 96000 else {
@@ -142,7 +162,10 @@ public final class OpenClawTalkRelay {
             self.audioRequests -= 1
             self.audioBytes -= data.count
             guard !self.closing else { return }
-            if case .failure(let error) = result { self.fail(error.message) }
+            switch result {
+            case .failure(let error): self.fail(error.message)
+            case .success: acknowledged?()
+            }
         }
     }
 
