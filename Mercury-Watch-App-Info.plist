@@ -19,12 +19,14 @@
 	     WKBackgroundModes; "self-care" is a foreground session type that
 	     keeps the app running while frontmost, so a wrist-lowered send
 	     completes instead of waiting for the next wrist raise.
-	     "voip" lets Talk run as a CallKit call: watchOS only allows the
-	     Talk WebSocket during a call (TN3135). -->
+	     Talk's CallKit call (TN3135) is started while the app is active, so
+	     the audio-session exemption comes from being in a call, not from a
+	     background-mode declaration — "voip" here is only for apps woken by
+	     PushKit VoIP pushes, which this app doesn't use, and ASC rejects it
+	     (90362) without the matching PushKit entitlement/implementation. -->
 	<key>WKBackgroundModes</key>
 	<array>
 		<string>self-care</string>
-		<string>voip</string>
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
