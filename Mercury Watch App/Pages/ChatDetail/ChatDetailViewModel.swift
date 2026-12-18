@@ -18,6 +18,8 @@ class ChatDetailViewModel: TDLibViewModel {
     var chatId: Int64
     
     var chatName: String?
+    var canMatchByTitle = false
+    var canLink = false
     var isLoadingInitialMessages: Bool = false
     var isLoadingMoreMessages: Bool = false
     
@@ -97,14 +99,18 @@ class ChatDetailViewModel: TDLibViewModel {
                     initialSecret = try? await TDLibManager.shared.client?.getSecretChat(secretChatId: info.secretChatId)
                 }
                 let secret = initialSecret
+                let identity = await chat.listIdentity()
                 await MainActor.run {
                     self.sendService = SendMessageService(chat: chat)
-                    self.chatName = chat.title
+                    self.chatName = identity.title
+                    self.canMatchByTitle = identity.canMatchByTitle
+                    self.canLink = !chat.isSecretConversation && identity.filterReason == nil
                     self.canSendVoiceNotes = chat.permissions.canSendVoiceNotes
                     self.canSendText = chat.permissions.canSendBasicMessages
                     self.canSendStickers = chat.permissions.canSendOtherMessages
                     self.lastReadInboxMessageId = chat.lastReadInboxMessageId
                     self.avatar = chat.toAvatarModel()
+                    self.avatar?.letters = String(identity.title.prefix(1))
                     self.chatType = chat.type
                     self.isChatBlocked = chat.blockList != nil
                     self.isAssistantChat = !chat.isSecretConversation && AutoResponderStore.isAssistantChat(chat.id)

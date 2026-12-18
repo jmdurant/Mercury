@@ -58,13 +58,7 @@ struct SettingsPage: View {
                 Label("Walkie-Talkie", systemImage: "antenna.radiowaves.left.and.right")
             }
 
-            Button {
-                vm.showAgentSettings = true
-            } label: {
-                Label("Agent Access", systemImage: "brain.head.profile")
-            }
-
-            Button("Logout", role: .destructive) {
+            Button("Sign out of Telegram", role: .destructive) {
                 vm.logout()
             }
             .padding(.top)
@@ -83,9 +77,6 @@ struct SettingsPage: View {
         }
         .sheet(isPresented: $vm.showPTTSettings) {
             pttSettingsView()
-        }
-        .sheet(isPresented: $vm.showAgentSettings) {
-            NavigationStack { WatchAgentSettings() }
         }
     }
 
@@ -292,12 +283,21 @@ struct SettingsPage: View {
 
 
 struct WatchAgentSettings: View {
+    private let app = AppState.shared
+    @State private var login = false
     @State private var voiceAgentId = LiveVoiceService.shared.defaultAgentId
     @State private var deviceName = OpenClawNodeService.shared.displayName
     @State private var showResetConfirm = false
 
     var body: some View {
         List {
+            Section("Telegram") {
+                if app.isMock || app.isAuthenticated == true {
+                    NavigationLink("Telegram account") { SettingsPage() }
+                } else {
+                    Button("Connect Telegram") { login = true }
+                }
+            }
             Section {
                 ForEach(AutoResponderStore.Consent.allCases) { c in
                     Toggle(c.label, isOn: Binding(
@@ -409,6 +409,8 @@ struct WatchAgentSettings: View {
                 }
             }
         }
-        .navigationTitle("Agent Access")
+        .navigationTitle("Settings")
+        .sheet(isPresented: $login) { LoginPage() }
+        .onChange(of: app.isAuthenticated) { _, ready in if ready == true { login = false } }
     }
 }

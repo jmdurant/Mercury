@@ -450,6 +450,13 @@ private enum MessageSegment: Identifiable {
 struct ChatDetailScreen: View {
 
     let title: String
+    let canMatchByTitle: Bool
+    let canLink: Bool
+    @State private var showInboxLink = false
+
+    private var groupedAgent: OpenClawNodeService.OCAgent? {
+        canLink && store.allowAutomation ? node.inboxAgent(for: store.chatId) : nil
+    }
     @State private var store: ChatDetailStore
     @State private var draft = ""
     @State private var pickedItem: PhotosPickerItem?
@@ -465,20 +472,23 @@ struct ChatDetailScreen: View {
     /// A chat is a live-voice target if it's explicitly an assistant chat, or
     /// its title matches an agent from the gateway roster (auto-routing).
     private var isVoiceChat: Bool {
-        store.allowAutomation && (store.isAssistantChat || node.agent(forChatTitle: title) != nil)
+        store.allowAutomation && (groupedAgent != nil || store.isAssistantChat || (canMatchByTitle && node.agent(forChatTitle: title) != nil))
     }
 
     private var linkedAgent: OpenClawNodeService.OCAgent? {
         guard isVoiceChat else { return nil }
+        if let groupedAgent { return groupedAgent }
         let saved = LiveVoiceService.shared.agentId(forChat: store.chatId)
-        if saved.isEmpty { return node.agent(forChatTitle: title) }
+        if saved.isEmpty { return canMatchByTitle ? node.agent(forChatTitle: title) : nil }
         return node.agents.first { $0.id == saved } ?? .init(id: saved, name: saved)
     }
 
     private let quickReplies = ["👍", "On my way", "Thanks!", "Give me a minute", "Call you soon"]
 
-    init(chatId: Int64, title: String, initialDraft: String = "") {
+    init(chatId: Int64, title: String, canMatchByTitle: Bool, canLink: Bool, initialDraft: String = "") {
         self.title = title
+        self.canMatchByTitle = canMatchByTitle
+        self.canLink = canLink
         _store = State(initialValue: ChatDetailStore(chatId: chatId))
         _draft = State(initialValue: initialDraft)
     }
@@ -534,6 +544,11 @@ struct ChatDetailScreen: View {
                     }
                 }
             }
+            if let agent = groupedAgent, !store.isRecording {
+                NavigationLink("OpenClaw chat · " + agent.name) {
+                    GatewayConversation(agentID: agent.id, name: agent.name)
+                }.disabled(LiveVoiceService.shared.callActive)
+            }
             if let agent = linkedAgent, !store.isRecording {
                 AgentVoiceControls(agentID: agent.id, linkedName: agent.name)
                     .id(agent.id)
@@ -559,8 +574,15 @@ struct ChatDetailScreen: View {
             Button("OK") {}
         } message: { Text(store.privacyError ?? "") }
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showInboxLink) {
+            NavigationStack {
+                InboxLinkOptions(chatID: store.chatId)
+                    .toolbar { Button("Done") { showInboxLink = false } }
+            }
+        }
         .sheet(isPresented: $showLiveVoice) {
-            LiveVoiceView(isPresented: $showLiveVoice, chatId: store.chatId, agentLabel: title)
+            LiveVoiceView(isPresented: $showLiveVoice, chatId: store.chatId,
+                          agentLabel: title, suggestedAgentID: linkedAgent?.id, grouped: groupedAgent != nil)
         }
         .toolbar {
             if isVoiceChat {
@@ -587,6 +609,9 @@ struct ChatDetailScreen: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if canLink && store.allowAutomation {
+                        Button("Inbox link", systemImage: "link") { showInboxLink = true }
+                    }
                     if store.regularPeer != nil {
                         Button("New Secret Chat", systemImage: "lock") { confirmSecret = true }
                         Toggle("Send next photo or voice note once", isOn: $sendOnce)
@@ -607,11 +632,11 @@ struct ChatDetailScreen: View {
                         }
                     }
                 } label: {
-                    Image(systemName: store.autoDelete == 0 ? "timer" : "timer.circle.fill")
+                    Image(systemName: store.autoDelete == 0 ? "ellipsis.circle" : "timer.circle.fill")
                         .foregroundStyle(store.autoDelete == 0 ? Color.secondary : Color.blue)
                 }
                 .disabled(store.sendService == nil || store.privacyBusy || store.isRecording || pickedItem != nil || store.secretStatus != nil)
-                .accessibilityLabel("Chat privacy and disappearing messages")
+                .accessibilityLabel("Chat settings and disappearing messages")
             }
         }
         .task { await store.load() }

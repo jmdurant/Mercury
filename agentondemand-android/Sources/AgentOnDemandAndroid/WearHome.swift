@@ -22,33 +22,56 @@ struct WearColumn<Content: View>: View {
 struct WearHome: View {
     @State var model = AppViewModel.shared
     @State var selectedChat: TelegramChatRow?
+    @State var showFiltered = false
+
+    @ViewBuilder private func group(_ title: String, _ agents: [OpenClawAgent], _ rows: [TelegramChatRow]) -> some View {
+        if !agents.isEmpty || !rows.isEmpty {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            ForEach(agents) { agent in
+                NavigationLink(agent.name) {
+                    WearAgent(agentID: agent.id, title: agent.name)
+                }.buttonStyle(.borderedProminent)
+            }
+            ForEach(rows) { row in
+                let suffix = model.groupedAgent(row).map { "\n+ " + $0.name } ?? ""
+                NavigationLink(row.displayTitle + suffix) { WearTelegramChat(chat: row) }.buttonStyle(.bordered)
+            }
+        }
+    }
 
     var body: some View {
         NavigationStack {
             WearColumn {
-                Text("OpenClaw").font(.headline)
-                if model.nodeStatus == .connected {
-                    if model.agents.isEmpty {
-                        NavigationLink("Gateway agent") {
-                            WearAgent(agentID: model.agentsDefaultId, title: "Agent")
-                        }.buttonStyle(.borderedProminent)
+                Text("Chats").font(.headline)
+                if !model.hasGateway && model.telegramAuthState != .ready {
+                    NavigationLink("Gateway setup") { WearSetup() }.buttonStyle(.borderedProminent)
+                    NavigationLink("Connect Telegram") { WearTelegram() }.buttonStyle(.bordered)
+                } else if model.hasGateway && model.nodeStatus != .connected {
+                    if model.nodeStatus == .idle || model.nodeStatus == .error {
+                        Button("Reconnect") { model.startNode() }.buttonStyle(.borderedProminent)
                     }
-                    ForEach(model.agents) { agent in
-                        NavigationLink(agent.name) {
-                            WearAgent(agentID: agent.id, title: agent.name)
-                        }.buttonStyle(.borderedProminent)
+                    Text(model.nodeStatus.rawValue.capitalized).font(.caption)
+                    if !model.nodeLastEvent.isEmpty { Text(model.nodeLastEvent).font(.caption) }
+                }
+                let rows = model.visibleTelegramChats
+                let agents = model.standaloneAgents
+                group("Pinned", agents.filter { model.pinned($0) }, rows.filter { model.pinned($0) })
+                group("Agents", agents.filter { !model.pinned($0) },
+                      rows.filter { !model.pinned($0) && model.isAgentRow($0) })
+                group("Chats", [], rows.filter { !model.pinned($0) && !model.isAgentRow($0) })
+                if !model.filteredTelegramChats.isEmpty {
+                    Button(showFiltered ? "Hide filtered chats" : "Filtered chats (\(model.filteredTelegramChats.count))") {
+                        showFiltered.toggle()
                     }
-                } else {
-                    if model.nodeStatus == .idle && (!model.gatewayURL.isEmpty || !model.remoteURL.isEmpty) {
-                        Button("Connect") { model.startNode() }.buttonStyle(.borderedProminent)
-                    } else if model.nodeStatus != .idle {
-                        Text(model.nodeStatus.rawValue.capitalized).font(.caption)
-                        Text(model.nodeLastEvent).font(.caption)
+                    if showFiltered {
+                        ForEach(model.filteredTelegramChats) { row in
+                            NavigationLink(row.displayTitle + "\n" + (row.identity.filterReason ?? "")) {
+                                WearTelegramChat(chat: row)
+                            }.buttonStyle(.bordered)
+                        }
                     }
                 }
-                NavigationLink("Gateway setup") { WearSetup() }.buttonStyle(.bordered)
-                NavigationLink("Telegram") { WearTelegram() }.buttonStyle(.bordered)
-                NavigationLink("Agent settings") { WearSettings() }.buttonStyle(.bordered)
+                NavigationLink("Settings") { WearSettings() }.buttonStyle(.bordered)
             }
             .navigationDestination(item: $selectedChat) { chat in WearTelegramChat(chat: chat) }
             .onChange(of: model.telegramPath) { _, path in
@@ -113,6 +136,9 @@ struct WearAgent: View {
             Text(title).font(.headline)
             if typing { chat } else { voice }
             Button(typing ? "Voice" : "Chat") { typing.toggle() }
+            Button(model.inbox.isPinned(agentID, gateway: model.voiceGatewayIdentity) ? "Unpin" : "Pin") {
+                model.toggleAgentPin(agentID)
+            }
         }
         .onAppear { model.openChat(agentID: agentID) }
         .onDisappear {
@@ -187,7 +213,9 @@ struct WearSettings: View {
     @State var model = AppViewModel.shared
     var body: some View {
         WearColumn {
-            Text("Agent settings").font(.headline)
+            Text("Settings").font(.headline)
+            NavigationLink("Gateway setup") { WearSetup() }
+            NavigationLink("Telegram account") { WearTelegram() }
             Button("Permissions") { model.requestPermissions() }.buttonStyle(.bordered)
             ForEach(AgentConsent.allCases) { category in
                 Toggle(category.label, isOn: Binding(
@@ -218,6 +246,7 @@ struct WearSettings: View {
 
 struct WearTelegram: View {
     @State var model = AppViewModel.shared
+    @Environment(\.dismiss) var dismiss
     @State var entry = ""
 
     var body: some View {
@@ -225,9 +254,7 @@ struct WearTelegram: View {
             Text("Telegram").font(.headline)
             switch model.telegramAuthState {
             case .ready:
-                ForEach(model.telegramChats) { row in
-                    NavigationLink(row.displayTitle) { WearTelegramChat(chat: row) }.buttonStyle(.bordered)
-                }
+                Text("Telegram connected").font(.caption)
                 Button("Refresh") { model.refreshTelegramChats() }
                 Button("Sign out", role: .destructive) { model.logOutTelegram() }
             case .waitPhone, .waitCode, .waitPassword:
@@ -252,6 +279,9 @@ struct WearTelegram: View {
             }
             if let error = model.telegramError { Text(error).font(.caption) }
         }
+        .onChange(of: model.telegramAuthState) { _, state in
+            if state == .ready { dismiss() }
+        }
     }
 }
 
@@ -272,8 +302,9 @@ struct WearTelegramChat: View {
                 Button("Cancel") { model.finishNote(send: false) }
             } else {
                 if let agent = model.voiceAgent(for: chat) {
-                    NavigationLink("Talk to " + agent) {
-                        WearAgent(agentID: agent, title: agent)
+                    let name = model.groupedAgent(chat)?.name ?? agent
+                    NavigationLink("OpenClaw · " + name) {
+                        WearAgent(agentID: agent, title: name)
                     }.buttonStyle(.borderedProminent)
                 }
                 Button("Record note") { model.recordNote(chat: chat.id) }.buttonStyle(.bordered)
@@ -311,24 +342,30 @@ struct WearChatSettings: View {
     var body: some View {
         WearColumn {
             Text("Chat settings").font(.headline)
+            if chat.identity.filterReason == nil {
+                Button(model.pinned(chat) ? "Unpin" : "Pin") { model.toggleInboxPin(chat) }
+                if !chat.secret { InboxLinkOptions(chat: chat) }
+            }
             TelegramPrivacyControls(chat: chat)
             if !chat.secret {
                 Toggle("Autoplay notes", isOn: Binding(
                     get: { model.autoplayChats.contains(chat.id) },
                     set: { model.setAutoplay($0, chat: chat.id) }
                 ))
-                Text("OpenClaw voice").font(.headline)
-                Text("Text and notes stay in Telegram.").font(.caption)
-                Button("Match name") { agent = "" }
-                ForEach(model.agents) { item in
-                    Button(item.name) { agent = item.id }
+                if model.groupedAgent(chat) == nil {
+                    Text("OpenClaw voice").font(.headline)
+                    Text("Text and notes stay in Telegram.").font(.caption)
+                    Button("Match name") { agent = "" }
+                    ForEach(model.agents) { item in
+                        Button(item.name) { agent = item.id }
+                    }
+                    TextField("Agent ID", text: $agent).textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
+                    Button("Save voice link") {
+                        model.linkAgent(agent, to: chat.id)
+                        dismiss()
+                    }.buttonStyle(.borderedProminent).disabled(model.callActive)
                 }
-                TextField("Agent ID", text: $agent).textFieldStyle(.roundedBorder)
-                    .autocorrectionDisabled().textInputAutocapitalization(.never)
-                Button("Save voice link") {
-                    model.linkAgent(agent, to: chat.id)
-                    dismiss()
-                }.buttonStyle(.borderedProminent).disabled(model.callActive)
                 Text("Allow device commands from everyone in this chat.").font(.caption)
                 Toggle("Mark as agent", isOn: Binding(
                     get: { model.assistantChatIds.contains(chat.id) },

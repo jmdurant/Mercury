@@ -7,10 +7,33 @@
 
 import SwiftUI
 
+struct WatchChatRow: View {
+    let chat: ChatCellModel
+    let vm: ChatListViewModel
+    var linkedName: String?
+
+    var body: some View {
+        NavigationLink(value: chat) {
+            VStack(alignment: .leading) {
+                if let linkedName {
+                    Label(linkedName, systemImage: "link").font(.caption).foregroundStyle(.secondary)
+                }
+                ChatCellView(model: chat) {
+                    vm.didPressPin(on: chat)
+                } onPressMuteButton: {
+                    vm.didPressMute(on: chat)
+                }
+            }
+        }
+        .listItemTint(chat.isPinned ? .blue : nil)
+    }
+}
+
 struct ChatListPage: View {
     
     @State private var vm: ChatListViewModel
 
+    @State private var showFiltered = false
     @State private var showComposeOptions = false
 
     init(folder: ChatFolder) {
@@ -31,15 +54,17 @@ struct ChatListPage: View {
                 } label: {
                     Label("Talk to Agent", systemImage: "waveform")
                 }
-                ForEach(vm.chats) { chat in
-                    NavigationLink(value: chat) {
-                        ChatCellView(model: chat) {
-                            vm.didPressPin(on: chat)
-                        } onPressMuteButton: {
-                            vm.didPressMute(on: chat)
-                        }
+                ForEach(vm.chats.filter { $0.filterReason == nil }) { chat in
+                    WatchChatRow(chat: chat, vm: vm)
+                }
+                let filtered = vm.chats.filter { $0.filterReason != nil }
+                if !filtered.isEmpty {
+                    Button(showFiltered ? "Hide filtered chats" : "Filtered chats (\(filtered.count))") {
+                        showFiltered.toggle()
                     }
-                    .listItemTint(chat.isPinned ? .blue : nil)
+                    if showFiltered {
+                        ForEach(filtered) { chat in WatchChatRow(chat: chat, vm: vm) }
+                    }
                 }
             }
             .listStyle(.carousel)

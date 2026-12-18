@@ -15,7 +15,8 @@ class ChatListViewModel: TDLibViewModel {
     var folder: ChatFolder
     
     var chats: [ChatCellModel] = []
-    var senders: [Int64:String] = [:]
+    @ObservationIgnored private var refreshes: [Int64: Task<Void, Never>] = [:]
+    @ObservationIgnored private var changesDuringLoad: Set<Int64>? = []
     var isLoading: Bool = false
     var showNewMessage: Bool = false
     var showNewSecretChat: Bool = false
@@ -45,22 +46,17 @@ class ChatListViewModel: TDLibViewModel {
         super.updateHandler(update: update)
         
         DispatchQueue.main.async {
+            if let change = TelegramChatListChange(update, in: self.folder.chatList) {
+                self.apply(change)
+                return
+            }
             switch update {
-                
-            case .updateChatRemovedFromList(let update):
-                self.updateChatRemovedFromList(update)
-            
+
             // Chat metadata update
             case .updateUserStatus(let update):
                 self.updateUserStatus(update)
-            case .updateChatLastMessage(let update):
-                self.updateChatLastMessage(update)
-            case .updateChatTitle(let update):
-                self.updateChatTitle(update)
             case .updateChatPhoto(let update):
                 self.updateChatPhoto(update)
-            case .updateChatPosition(let update):
-                self.updateChatPosition(update)
             case .updateChatNotificationSettings(let update):
                 self.updateChatNotificationSettings(update)
 
@@ -84,46 +80,68 @@ class ChatListViewModel: TDLibViewModel {
         }
     }
     func initChatList() {
-        
-        Task.detached(priority: .high) {
-            
-            await MainActor.run {
-                self.isLoading = true
-            }
-            
-            let ids = await self.loadChatIds()
-            let chatsData = await self.loadChats(ids: ids)
-            let chatsModels = chatsData
-                .map { self.chatCellModelFrom($0) }
-                .sorted(by: self.chatSortingLogic)
-            
-            await MainActor.run {
-                self.chats = chatsModels
-                self.isLoading = false
-            }
-            
-            for chat in chatsData {
-                if chat.isGroup {
-                    guard let message = chat.lastMessage,
-                          let username = await message.senderId.username()
-                    else { return }
-                    
-                    var attributedUsername = AttributedString(username + ": ")
-                    attributedUsername.foregroundColor = .white
-                    let chatDescription = attributedUsername + message.description
-                    
-                    await MainActor.run {
-                        guard let index = self.chats.firstIndex(where: { $0.id == chat.id }) else { return }
-                        withAnimation {
-                            self.chats[index].messageStyle = .message(chatDescription)
-                        }
-                    }
-                }
-            }
-            
+        Task { @MainActor in
+            isLoading = true
+            let ids = await loadChatIds()
+            // A removal or refresh can arrive while getChats is suspended.
+            let pending = ids.filter { changesDuringLoad?.contains($0) != true }
+            changesDuringLoad = nil
+            let tasks = pending.map { refreshChat($0) }
+            for task in tasks { await task.value }
+            isLoading = false
         }
     }
-    
+
+    @MainActor
+    private func apply(_ change: TelegramChatListChange) {
+        switch change {
+        case .remove(let id):
+            changesDuringLoad?.insert(id)
+            refreshes.removeValue(forKey: id)?.cancel()
+            chats.removeAll { $0.id == id }
+        case .refresh(let id):
+            changesDuringLoad?.insert(id)
+            refreshChat(id)
+        case .user(let id):
+            for row in chats where row.avatar.userId == id {
+                if let chatID = row.id { refreshChat(chatID) }
+            }
+        case .supergroup(let id):
+            for row in chats where row.supergroupID == id {
+                if let chatID = row.id { refreshChat(chatID) }
+            }
+        }
+    }
+
+    // Only the latest request for a chat may publish a row. In particular,
+    // never start another lookup when a zero position arrives for a missing row.
+    @MainActor @discardableResult
+    private func refreshChat(_ id: Int64) -> Task<Void, Never> {
+        refreshes[id]?.cancel()
+        let list = folder.chatList
+        let task = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { self?.refreshes[id] = nil } }
+            guard !Task.isCancelled,
+                  let chat = try? await TDLibManager.shared.client?.getChat(chatId: id),
+                  !Task.isCancelled else { return }
+            guard let position = chat.positions.activePosition(in: list) else {
+                self?.chats.removeAll { $0.id == id }
+                return
+            }
+            var row = await Self.chatCellModelFrom(chat, position: position)
+            guard let self, !Task.isCancelled else { return }
+            if let index = chats.firstIndex(where: { $0.id == id }) {
+                row.avatar.isOnline = chats[index].avatar.isOnline
+                chats[index] = row
+            } else {
+                chats.append(row)
+            }
+            chats.sort { ($0.position ?? 0, $0.id ?? 0) > ($1.position ?? 0, $1.id ?? 0) }
+        }
+        refreshes[id] = task
+        return task
+    }
+
     private func pinChat(_ chatId: Int64, isPinned: Bool) {
         let index = self.chats.firstIndex { c in c.id == chatId }
         guard let index, index != -1 else { return }

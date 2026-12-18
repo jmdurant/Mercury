@@ -18,8 +18,20 @@ struct TelegramChatRow: Identifiable, Hashable, Codable {
     let timer: Int
     let canStartSecret: Bool
     let source: Int64?
+    let firstName: String?
+    let lastName: String?
+    let username: String?
+    let deleted: Bool
+    let blocked: Bool
+    let scam: Bool
+    let fake: Bool
+
+    var identity: TelegramChatIdentity {
+        TelegramChatIdentity(chatID: id, title: title, firstName: firstName, lastName: lastName,
+                             username: username, deleted: deleted, scam: scam, fake: fake, blocked: blocked)
+    }
     var secret: Bool { !secretState.isEmpty }
-    var displayTitle: String { secret ? "🔒 " + title : title }
+    var displayTitle: String { (secret ? "🔒 " : "") + identity.title }
 }
 
 struct TelegramMessageRow: Identifiable, Hashable, Codable {
@@ -169,8 +181,60 @@ final class AppViewModel {
         telegramChats.first(where: { $0.id == chat.id })?.secretState ?? chat.secretState
     }
     var telegramChats: [TelegramChatRow] = []
+    var visibleTelegramChats: [TelegramChatRow] { telegramChats.filter { $0.identity.filterReason == nil } }
+    var filteredTelegramChats: [TelegramChatRow] { telegramChats.filter { $0.identity.filterReason != nil } }
+    private var chatLoadRevision = 0
     var isLoadingChats: Bool = false
-    var selectedTab = "node"
+    var selectedTab = "chats"
+    // Skip observes this model, not nested AgentCore objects. Invalidate the
+    // chat list and any open detail/settings views on the same interaction.
+    private let storedInbox = ConversationInbox(
+        load: { UserDefaults.standard.string(forKey: $0) },
+        save: { UserDefaults.standard.set($1, forKey: $0) }
+    )
+    private var inboxRevision = 0
+    var inbox: ConversationInbox {
+        _ = inboxRevision
+        return storedInbox
+    }
+    func setInboxLink(chat: Int64, agent: String?) {
+        inbox.link(chat: chat, to: agent, gateway: voiceGatewayIdentity)
+        inboxRevision += 1
+    }
+    func toggleAgentPin(_ agent: String) {
+        inbox.togglePin(agent, gateway: voiceGatewayIdentity)
+        inboxRevision += 1
+    }
+    var hasGateway: Bool { !gatewayURL.isEmpty || !remoteURL.isEmpty }
+    var inboxAgents: [OpenClawAgent] {
+        guard nodeStatus == .connected else { return [] }
+        return agents.isEmpty ? [OpenClawAgent(id: agentsDefaultId, name: "Gateway agent")] : agents
+    }
+    func groupedAgent(_ chat: TelegramChatRow) -> OpenClawAgent? {
+        guard !chat.secret, chat.identity.filterReason == nil,
+              let id = inbox.linkedAgent(chat.id, gateway: voiceGatewayIdentity) else { return nil }
+        return inboxAgents.first { $0.id == id }
+    }
+    var standaloneAgents: [OpenClawAgent] {
+        let linked = Set(visibleTelegramChats.compactMap { groupedAgent($0)?.id })
+        return inboxAgents.filter { !linked.contains($0.id) }
+    }
+    func pinned(_ agent: OpenClawAgent) -> Bool {
+        inbox.isPinned(agent.id, gateway: voiceGatewayIdentity)
+    }
+    func pinned(_ row: TelegramChatRow) -> Bool {
+        pinnedChatIds.contains(row.id) || groupedAgent(row).map { pinned($0) } == true
+    }
+    func toggleInboxPin(_ row: TelegramChatRow) {
+        if let agent = groupedAgent(row), pinned(agent) {
+            toggleAgentPin(agent.id)
+            if !pinnedChatIds.contains(row.id) { return }
+        }
+        togglePinChat(row.id)
+    }
+    func isAgentRow(_ row: TelegramChatRow) -> Bool {
+        !row.secret && (groupedAgent(row) != nil || assistantChatIds.contains(row.id))
+    }
     var telegramPath: [TelegramChatRow] = []
     var pendingChat: Int64?
     var activeChatId: Int64?
@@ -634,6 +698,9 @@ final class AppViewModel {
 
     func logOutTelegram() {
         telegramError = nil
+        chatsRefreshWork?.cancel()
+        chatLoadRevision += 1
+        isLoadingChats = false
         telegramChats = []
         activeChatMessages = []
         PlatformTelegram.logOut()
@@ -641,10 +708,12 @@ final class AppViewModel {
 
     func refreshTelegramChats() {
         guard telegramAuthState == .ready else { return }
+        chatLoadRevision += 1
+        let revision = chatLoadRevision
         isLoadingChats = true
         PlatformTelegram.loadChats(limit: 50) { [weak self] json in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.chatLoadRevision == revision, self.telegramAuthState == .ready else { return }
                 self.isLoadingChats = false
                 guard let data = json.data(using: .utf8),
                       let rows = try? JSONDecoder().decode([TelegramChatRow].self, from: data) else { return }
@@ -661,8 +730,10 @@ final class AppViewModel {
     }
 
     func voiceAgent(for chat: TelegramChatRow) -> String? {
-        guard !chat.secret else { return nil }
+        guard !chat.secret, chat.identity.filterReason == nil else { return nil }
+        if let grouped = groupedAgent(chat) { return grouped.id }
         if let explicit = linkedAgents[String(chat.id)] { return explicit }
+        guard chat.identity.canMatchByTitle else { return nil }
         let title = OpenClawVoiceRouting.normalizeName(chat.title)
         guard !title.isEmpty else { return nil }
         let matches = agents.filter { OpenClawVoiceRouting.normalizeName($0.name) == title }
@@ -780,6 +851,8 @@ final class AppViewModel {
                 scheduleChatsRefresh()
             case "logging_out":
                 telegramAuthState = .loggingOut
+                inbox.clearTelegramLinks()
+                telegramChats = []
                 newSecret = nil
                 timers = [:]
                 privacyBusy = false
@@ -1480,7 +1553,7 @@ final class AppViewModel {
 
     // MARK: - Live Voice (OpenClaw Talk + Custom Server)
 
-    private var voiceGatewayIdentity: String { gatewayURL + "|" + remoteURL }
+    var voiceGatewayIdentity: String { gatewayURL + "|" + remoteURL }
 
     private func voiceCredential() -> (value: String, field: String)? {
         let raw = PlatformSecrets.load("ocTalkDeviceToken")

@@ -68,7 +68,7 @@ def launch():
     shell("am", "start", "-W", "-n", package + "/agent.on.demand.android.MainActivity")
     for _ in range(4):
         nodes = screen()
-        if find(nodes, "OpenClaw") is not None:
+        if find(nodes, "Chats") is not None:
             return nodes
     raise AssertionError("App did not finish launching")
 
@@ -183,8 +183,17 @@ def gateway_test(nodes):
             time.sleep(0.5)
             assert len(frames) == count, "Mic data after release or mute"
 
+        if not args.wear:
+            # The tab bar also contains a Talk button. Use the one beside Hold to talk.
+            def center_y(node):
+                _, top, _, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
+                return (top + bottom) // 2
+
+            controls_y = center_y(find(nodes, "Hold to talk"))
+            nodes = [node for node in nodes if abs(center_y(node) - controls_y) < height // 20]
         nodes = tap(nodes, "Talk")
-        assert find(nodes, "Listening") is not None and frames, "Talk should capture audio"
+        assert find(nodes, "Listening") is not None and frames, (
+            "Talk should capture audio", len(frames), [n.get("text") for n in nodes if n.get("text")])
         assert b"AgentVoiceService" in shell("dumpsys", "activity", "services", package)
         nodes = tap(nodes, "Mute")
         assert find(nodes, "Mic off" if args.wear else "Muted") is not None
@@ -228,10 +237,6 @@ def gateway_test(nodes):
         assert find(nodes, "Welcome to Studio") is not None or (args.wear and len(history) == 3)
         return nodes
 
-    if args.wear:
-        nodes = tap(nodes, "Gateway setup")
-    else:
-        assert find(nodes, "Connect as Node") is not None and find(nodes, "Idle") is not None, "Use a fresh install"
     if args.actions:
         nodes = tap(nodes, "Settings")
         assert sum(n.get("text") == "Allow automatically" for n in nodes) >= 2, "Expected automatic defaults"
@@ -243,7 +248,10 @@ def gateway_test(nodes):
             nodes = tap(screen(), mode)
             assert find(nodes, mode) is not None
         print("PASS automatic app action defaults and individual settings")
-        nodes = tap(nodes, "OpenClaw")
+        nodes = tap(nodes, "Chats")
+    nodes = tap(nodes, "Gateway setup")
+    if not args.wear:
+        assert find(nodes, "Connect as Node") is not None and find(nodes, "Idle") is not None, "Use a fresh install"
     reverse = ["adb", "-s", serial, "reverse"]
     with serve(gateway, "127.0.0.1", 0) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -323,14 +331,15 @@ def gateway_test(nodes):
 
 
 nodes = launch()
-assert find(nodes, "Gateway setup" if args.wear else "Scan Setup QR") is not None, "Gateway setup should open first"
+assert find(nodes, "Gateway setup") is not None, "Chats should offer gateway setup on first launch"
+assert find(nodes, "Connect Telegram") is not None, "Telegram must be optional"
 assert find(nodes, "missing icon") is None, "Use icons supported by Skip on the gateway screen"
 width, height = map(int, re.findall(rb"(\d+)x(\d+)", shell("wm", "size"))[-1])
 if args.gateway:
     gateway_test(nodes)
     raise SystemExit(0)
-for tab, title in [("Voice", "Live Voice"), ("OpenClaw", "OpenClaw Node"),
-                   ("Telegram", "Sign in to Telegram"), ("Settings", "Agent May Access")]:
+for tab, title in [("Talk", "Hold to talk"), ("Chats", "Gateway setup"),
+                   ("Connect Telegram", "Sign in to Telegram"), ("Settings", "Agent May Access")]:
     nodes = tap(nodes, tab)
     assert find(nodes, title) is not None, f"{tab} did not show {title}"
     print("PASS", tab, flush=True)

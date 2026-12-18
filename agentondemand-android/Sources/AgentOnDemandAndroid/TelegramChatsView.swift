@@ -1,68 +1,46 @@
 import SwiftUI
 import AgentCore
 
-struct TelegramChatsTab: View {
+struct ChatsTab: View {
     @State var model = AppViewModel.shared
-    @State var phoneInput = ""
-    @State var codeInput = ""
-    @State var passwordInput = ""
-
+    @State var showFiltered = false
     var body: some View {
         NavigationStack(path: $model.telegramPath) {
-            Group {
-                switch model.telegramAuthState {
-                case .ready:
-                    chatListView
-                case .waitPhone:
-                    phoneLoginView
-                case .waitCode:
-                    codeLoginView
-                case .waitPassword:
-                    passwordLoginView
-                case .needsCredentials:
-                    missingCredentialsView
-                case .connecting, .loggingOut, .idle:
-                    VStack(spacing: 16) {
-                        ProgressView()
-                        Text(model.telegramAuthState == .loggingOut ? "Logging out…" : "Connecting to Telegram…")
-                            .foregroundStyle(.secondary)
-                        if let err = model.telegramError {
-                            Text(err).font(.caption).foregroundStyle(.red).multilineTextAlignment(.center)
-                        }
-                        Button("Retry") { model.startTelegram() }
-                    }
-                    .padding()
-                }
-            }
-            .navigationTitle("Chats")
-            .onAppear {
-                if model.telegramAuthState == .idle {
-                    model.startTelegram()
-                }
-            }
+            chatListView.navigationTitle("Chats")
         }
     }
 
     // MARK: - Chat List
 
-    private var pinnedRows: [TelegramChatRow] {
-        model.telegramChats.filter { model.pinnedChatIds.contains($0.id) }
-    }
-    private var agentRows: [TelegramChatRow] {
-        model.telegramChats.filter { !model.pinnedChatIds.contains($0.id) && model.assistantChatIds.contains($0.id) }
-    }
-    private var peopleRows: [TelegramChatRow] {
-        model.telegramChats.filter { !model.pinnedChatIds.contains($0.id) && !model.assistantChatIds.contains($0.id) }
-    }
-
     private var chatListView: some View {
-        List {
-            chatSection("Pinned", rows: pinnedRows)
-            chatSection("Agents", rows: agentRows)
-            chatSection("Chats", rows: peopleRows)
+        let agents = model.standaloneAgents
+        let rows = model.visibleTelegramChats
+        return List {
+            if !model.hasGateway && model.telegramAuthState != .ready {
+                Section("Get started") {
+                    NavigationLink("Gateway setup") { GatewaySettings(fromInbox: true) }
+                    NavigationLink("Connect Telegram") { TelegramAccount() }
+                    Text("Connect either service to start chatting.").font(.caption)
+                }
+            } else if model.hasGateway && model.nodeStatus != .connected {
+                NavigationLink("OpenClaw · " + model.nodeStatus.rawValue.capitalized) { GatewaySettings(fromInbox: true) }
+            }
+            chatSection("Pinned", rows: rows.filter { model.pinned($0) },
+                        agents: agents.filter { model.pinned($0) })
+            chatSection("Agents", rows: rows.filter { !model.pinned($0) && model.isAgentRow($0) },
+                        agents: agents.filter { !model.pinned($0) })
+            chatSection("Chats", rows: rows.filter { !model.pinned($0) && !model.isAgentRow($0) })
+            if !model.filteredTelegramChats.isEmpty {
+                Button(showFiltered ? "Hide filtered chats" : "Filtered chats (\(model.filteredTelegramChats.count))") {
+                    showFiltered.toggle()
+                }
+                if showFiltered {
+                    chatSection("Filtered chats", rows: model.filteredTelegramChats)
+                }
+            }
         }
         .overlay {
-            if model.telegramChats.isEmpty {
+            if model.telegramAuthState == .ready && model.telegramChats.isEmpty && model.inboxAgents.isEmpty && !model.hasGateway {
                 VStack(spacing: 8) {
                     if model.isLoadingChats { ProgressView() }
                     Text(model.isLoadingChats ? "Loading chats…" : "No chats yet")
@@ -77,18 +55,37 @@ struct TelegramChatsTab: View {
     }
 
     @ViewBuilder
-    private func chatSection(_ title: String, rows: [TelegramChatRow]) -> some View {
-        if !rows.isEmpty {
+    private func chatSection(_ title: String, rows: [TelegramChatRow], agents: [OpenClawAgent] = []) -> some View {
+        if !rows.isEmpty || !agents.isEmpty {
             Section(title) {
+                ForEach(agents) { agent in
+                    NavigationLink {
+                        GatewayChatScreen(agentID: agent.id, title: agent.name)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "face.smiling").foregroundStyle(.white)
+                                .frame(width: 40, height: 40).background(Color.cyan).clipShape(Circle())
+                            VStack(alignment: .leading) {
+                                Text(agent.name).font(.headline)
+                                Text("OpenClaw").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .contextMenu {
+                        Button(model.pinned(agent) ? "Unpin" : "Pin") {
+                            model.toggleAgentPin(agent.id)
+                        }
+                    }
+                }
                 ForEach(rows) { row in
                     NavigationLink(value: row) {
                         chatRowLabel(row)
                     }
                     .contextMenu {
-                        Button(model.pinnedChatIds.contains(row.id) ? "Unpin" : "Pin") {
-                            model.togglePinChat(row.id)
+                        if row.identity.filterReason == nil {
+                            Button(model.pinned(row) ? "Unpin" : "Pin") { model.toggleInboxPin(row) }
                         }
-                        if !row.secret {
+                        if !row.secret && row.identity.filterReason == nil {
                             Button(model.assistantChatIds.contains(row.id) ? "Remove Agent Label" : "Mark as Agent") {
                                 model.toggleAssistantChat(row.id)
                             }
@@ -100,13 +97,13 @@ struct TelegramChatsTab: View {
     }
 
     private func chatRowLabel(_ row: TelegramChatRow) -> some View {
-        let isAgent = model.assistantChatIds.contains(row.id)
+        let isAgent = row.identity.filterReason == nil && model.isAgentRow(row)
         return HStack(spacing: 12) {
             Circle()
                 .fill(isAgent ? Color.cyan : Color.blue)
                 .frame(width: 40, height: 40)
                 .overlay(
-                    Text(String(row.title.prefix(1)).uppercased())
+                    Text(String(row.identity.title.prefix(1)).uppercased())
                         .font(.headline)
                         .foregroundStyle(.white)
                 )
@@ -122,7 +119,10 @@ struct TelegramChatsTab: View {
                             .cornerRadius(4)
                     }
                 }
-                Text(row.subtitle)
+                if let agent = model.groupedAgent(row) {
+                    Text("Telegram + " + agent.name + " · OpenClaw").font(.caption).foregroundStyle(.secondary)
+                }
+                Text(row.identity.filterReason ?? row.subtitle)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -141,7 +141,54 @@ struct TelegramChatsTab: View {
         .padding(.vertical, 2)
     }
 
-    // MARK: - Login Screens
+}
+
+struct TelegramAccount: View {
+    @Environment(\.dismiss) var dismiss
+    @State var model = AppViewModel.shared
+    @State var phoneInput = ""
+    @State var codeInput = ""
+    @State var passwordInput = ""
+
+    var body: some View {
+        Group {
+            switch model.telegramAuthState {
+            case .ready:
+                Form {
+                    Text("Telegram connected")
+                    Button("Sign out", role: .destructive) { model.logOutTelegram() }
+                }
+            case .waitPhone:
+                phoneLoginView
+            case .waitCode:
+                codeLoginView
+            case .waitPassword:
+                passwordLoginView
+            case .needsCredentials:
+                missingCredentialsView
+            case .connecting, .loggingOut, .idle:
+                VStack(spacing: 16) {
+                    ProgressView()
+                    Text(model.telegramAuthState == .loggingOut ? "Logging out…" : "Connecting to Telegram…")
+                        .foregroundStyle(.secondary)
+                    if let err = model.telegramError {
+                        Text(err).font(.caption).foregroundStyle(.red).multilineTextAlignment(.center)
+                    }
+                    Button("Retry") { model.startTelegram() }
+                }
+                .padding()
+            }
+        }
+        .navigationTitle("Telegram")
+        .onChange(of: model.telegramAuthState) { _, state in
+            if state == .ready { dismiss() }
+        }
+        .onAppear {
+            if model.telegramAuthState == .idle {
+                model.startTelegram()
+            }
+        }
+    }
 
     private var phoneLoginView: some View {
         Form {
@@ -252,6 +299,11 @@ struct TelegramChatDetailView: View {
                     Spacer()
                     Button("Dismiss") { model.telegramError = nil }
                 }.padding(.horizontal)
+            }
+            if let agent = model.groupedAgent(chat), model.recordingChat == nil {
+                NavigationLink("OpenClaw chat · " + agent.name) {
+                    GatewayChatScreen(agentID: agent.id, title: agent.name)
+                }.disabled(model.callActive)
             }
             if let id = linkedAgent, model.recordingChat == nil {
                 AgentVoiceControls(agentID: id, linkedName: model.agents.first { $0.id == id }?.name ?? id)
@@ -395,6 +447,9 @@ struct TelegramChatSettings: View {
             Form {
                 Section("Privacy") { TelegramPrivacyControls(chat: chat) }
                 if !chat.secret {
+                    if chat.identity.filterReason == nil {
+                        Section("Inbox link") { InboxLinkOptions(chat: chat) }
+                    }
                     Section("Voice notes") {
                         Toggle("Autoplay new voice notes", isOn: Binding(
                             get: { model.autoplayChats.contains(chat.id) },
@@ -403,22 +458,24 @@ struct TelegramChatSettings: View {
                         Text("Plays new notes from this chat while the app is open. Pauses for live voice and recording.")
                             .font(.caption)
                     }
-                    Section("OpenClaw voice") {
-                        Button("Match chat name") { agent = "" }
-                        if !model.agents.isEmpty {
-                            ForEach(model.agents) { item in
-                                Button(item.name) { agent = item.id }
+                    if model.groupedAgent(chat) == nil {
+                        Section("OpenClaw voice") {
+                            Button("Match chat name") { agent = "" }
+                            if !model.agents.isEmpty {
+                                ForEach(model.agents) { item in
+                                    Button(item.name) { agent = item.id }
+                                }
                             }
+                            TextField("Or enter an agent ID", text: $agent)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                            Button("Save voice link") {
+                                model.linkAgent(agent, to: chat.id)
+                                presented = false
+                            }.disabled(model.callActive)
+                            Text("Only Talk and Hold to talk use this link. Messages and recordings stay in Telegram.")
+                                .font(.caption)
                         }
-                        TextField("Or enter an agent ID", text: $agent)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                        Button("Save voice link") {
-                            model.linkAgent(agent, to: chat.id)
-                            presented = false
-                        }.disabled(model.callActive)
-                        Text("Only Talk and Hold to talk use this link. Messages and recordings stay in Telegram.")
-                            .font(.caption)
                     }
                     Section("Device access") {
                         Toggle("Mark as agent", isOn: Binding(
@@ -480,5 +537,30 @@ struct TelegramPrivacyControls: View {
         }
         .disabled(model.privacyBusy)
         .onAppear { model.privacyError = nil }
+    }
+}
+
+struct InboxLinkOptions: View {
+    let chat: TelegramChatRow
+    @State var model = AppViewModel.shared
+
+    var body: some View {
+        let gateway = model.voiceGatewayIdentity
+        let current = model.inbox.linkedAgent(chat.id, gateway: gateway)
+        VStack(alignment: .leading, spacing: 6) {
+            if let current {
+                Text("Linked to " + (model.agents.first { $0.id == current }?.name ?? current))
+                Button("Unlink from inbox") { model.setInboxLink(chat: chat.id, agent: nil) }
+            } else if model.agents.isEmpty {
+                Text("Connect OpenClaw to link an agent.").font(.caption)
+            }
+            ForEach(model.agents) { agent in
+                if agent.id != current && model.inbox.linkedChat(agent.id, gateway: gateway) == nil {
+                    Button("Link " + agent.name) { model.setInboxLink(chat: chat.id, agent: agent.id) }
+                }
+            }
+            Text("One inbox entry with separate histories. Talk uses the linked agent. Device access stays unchanged.").font(.caption)
+        }
+        .disabled(model.callActive)
     }
 }

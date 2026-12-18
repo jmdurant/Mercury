@@ -5,16 +5,33 @@
 //  Thin iOS-native list built directly on the shared TDLibManager.
 //
 
+import AgentCore
 import SwiftUI
 import TDLibKit
 
 struct ChatRow: Identifiable, Hashable {
     let id: Int64
-    let title: String
+    let identity: TelegramChatIdentity
+    var title: String { identity.title }
+    let userID: Int64?
+    let supergroupID: Int64?
     let subtitle: String
     let secret: Bool
     let unread: Int
     let date: Int
+
+    init(chat: Chat) async {
+        id = chat.id
+        identity = await chat.listIdentity()
+        userID = chat.listUserID
+        supergroupID = chat.listSupergroupID
+        secret = chat.isSecretConversation
+        subtitle = secret ? "Secret Chat" : chat.lastMessage.map {
+            $0.hidesPreview ? "Disappearing message" : String($0.content.description.characters)
+        } ?? ""
+        unread = chat.unreadCount
+        date = chat.lastMessage?.date ?? 0
+    }
 }
 
 @Observable
@@ -22,7 +39,9 @@ final class ChatListStore: TDLibManagerProtocol {
 
     var rows: [ChatRow] = []
     var isLoading = false
-    private var refreshWork: DispatchWorkItem?
+    @ObservationIgnored private var refreshWork: DispatchWorkItem?
+    @ObservationIgnored private var loadRevision = 0
+    @ObservationIgnored private var removedDuringLoad: Set<Int64> = []
 
     init() {
         TDLibManager.shared.subscribe(self)
@@ -30,51 +49,80 @@ final class ChatListStore: TDLibManagerProtocol {
     deinit { TDLibManager.shared.unsubscribe(self) }
 
     func updateHandler(update: Update) {
-        switch update {
-        case .updateNewMessage, .updateChatLastMessage, .updateChatReadInbox:
-            scheduleRefresh()
-        default:
-            break
+        if let change = TelegramChatListChange(update, in: .chatListMain) {
+            scheduleRefresh(change)
+        } else {
+            switch update {
+            case .updateNewMessage, .updateChatReadInbox: scheduleRefresh()
+            default: break
+            }
         }
     }
+
     func connectionStateUpdate(state: ConnectionState) {}
     func authorizationStateUpdate(state: AuthorizationState) {
         if case .authorizationStateReady = state { scheduleRefresh() }
     }
 
-    private func scheduleRefresh() {
-        refreshWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in Task { await self?.load() } }
-        refreshWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    private func scheduleRefresh(_ change: TelegramChatListChange? = nil) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            switch change {
+            case .remove(let id):
+                guard self.isLoading || self.rows.contains(where: { $0.id == id }) else { return }
+                self.rows.removeAll { $0.id == id }
+                if self.isLoading { self.removedDuringLoad.insert(id) }
+            case .user(let id) where !self.isLoading && !self.rows.contains(where: { $0.userID == id }):
+                return
+            case .supergroup(let id) where !self.isLoading && !self.rows.contains(where: { $0.supergroupID == id }):
+                return
+            default: break
+            }
+            guard self.refreshWork == nil else { return }
+            let work = DispatchWorkItem { [weak self] in
+                self?.refreshWork = nil
+                Task { await self?.load() }
+            }
+            self.refreshWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+        }
     }
 
     @MainActor
     func load() async {
+        guard AppState.shared.isAuthenticated == true else {
+            loadRevision += 1
+            isLoading = false
+            rows = []
+            return
+        }
+        loadRevision += 1
+        let revision = loadRevision
+        removedDuringLoad.removeAll()
         isLoading = true
-        defer { isLoading = false }
+        defer { if revision == loadRevision { isLoading = false } }
         do {
             let ids = try await TDLibManager.shared.client?.getChats(
                 chatList: .chatListMain, limit: 50
             ).chatIds ?? []
 
-            var loaded: [ChatRow] = []
-            for id in ids {
-                guard let chat = try await TDLibManager.shared.client?.getChat(chatId: id)
-                else { continue }
-                let subtitle = chat.isSecretConversation ? "Secret Chat" : chat.lastMessage.map {
-                    $0.hidesPreview ? "Disappearing message" : String($0.content.description.characters)
-                } ?? ""
-                loaded.append(ChatRow(
-                    id: chat.id,
-                    title: chat.title,
-                    subtitle: subtitle,
-                    secret: chat.isSecretConversation,
-                    unread: chat.unreadCount,
-                    date: chat.lastMessage?.date ?? 0
-                ))
+            let loaded = await withTaskGroup(of: ChatRow?.self) { group in
+                for id in ids {
+                    group.addTask {
+                        guard let chat = try? await TDLibManager.shared.client?.getChat(chatId: id),
+                              chat.positions.activePosition(in: .chatListMain) != nil else { return nil }
+                        return await ChatRow(chat: chat)
+                    }
+                }
+                var rows: [ChatRow] = []
+                for await row in group {
+                    if let row { rows.append(row) }
+                }
+                return rows
             }
-            rows = loaded.sorted { $0.date > $1.date }
+            guard revision == loadRevision else { return }
+            rows = loaded.filter { !removedDuringLoad.contains($0.id) }
+                .sorted { ($0.date, $0.id) > ($1.date, $1.id) }
         } catch {
             LoggerService(ChatListStore.self).log(error, level: .error)
         }
@@ -107,23 +155,81 @@ struct ChatListScreen: View {
     @State private var path: [ChatRow] = []
     @State private var draftBodyByChatId: [Int64: String] = [:]
     @State private var pendingShareText: String?
-    @State private var showAgentSettings = false
-    @State private var showLiveVoice = false
+    @State private var showLogin = false
+    @State private var selectedAgent: OpenClawNodeService.OCAgent?
+    @State private var query = ""
+    private let node = OpenClawNodeService.shared
+    private let inbox = ConversationInbox.shared
+    private var telegramReady: Bool { appState.isAuthenticated == true || appState.isMock }
 
     // Classification state, mirrored from the stores so the list updates live.
     @State private var pinned: Set<Int64> = PinStore.pinned
     @State private var agentChats: Set<Int64> = Set(AutoResponderStore.assistantChatIds())
 
     // "Set agent id" editor
+    @State private var linking: ChatRow?
     @State private var editing: ChatRow?
     @State private var agentIdDraft = ""
 
-    private var pinnedRows: [ChatRow] { store.rows.filter { pinned.contains($0.id) } }
-    private var agentRows: [ChatRow] {
-        store.rows.filter { !pinned.contains($0.id) && agentChats.contains($0.id) }
+    private func groupedAgent(_ row: ChatRow) -> OpenClawNodeService.OCAgent? {
+        guard !row.secret, row.identity.filterReason == nil else { return nil }
+        return node.inboxAgent(for: row.id)
     }
-    private var peopleRows: [ChatRow] {
-        store.rows.filter { !pinned.contains($0.id) && !agentChats.contains($0.id) }
+
+    private func isPinned(_ agent: OpenClawNodeService.OCAgent) -> Bool {
+        inbox.isPinned(agent.id, gateway: node.voiceGatewayIdentity)
+    }
+
+    private func isPinned(_ row: ChatRow) -> Bool {
+        pinned.contains(row.id) || groupedAgent(row).map { isPinned($0) } == true
+    }
+
+    private func isAgent(_ row: ChatRow) -> Bool {
+        !row.secret && (agentChats.contains(row.id) || groupedAgent(row) != nil)
+    }
+
+    private var standaloneAgents: [OpenClawNodeService.OCAgent] {
+        let linked = Set(store.rows.compactMap { groupedAgent($0)?.id })
+        return node.inboxAgents.filter {
+            !linked.contains($0.id) && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query))
+        }
+    }
+
+    private var visibleRows: [ChatRow] { store.rows.filter { $0.identity.filterReason == nil } }
+    private var filteredRows: [ChatRow] {
+        store.rows.filter { $0.identity.filterReason != nil && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)) }
+    }
+    private var matches: [ChatRow] {
+        visibleRows.filter {
+            query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
+                || groupedAgent($0)?.name.localizedCaseInsensitiveContains(query) == true
+        }
+    }
+
+    @ViewBuilder private var connections: some View {
+        if !node.hasGateway && !telegramReady {
+            Section {
+                GatewayScanButton()
+                NavigationLink { GatewaySetup() } label: {
+                    Label("Gateway setup", systemImage: "network")
+                }
+                Button { showLogin = true } label: {
+                    Label("Connect Telegram", systemImage: "paperplane")
+                }
+            } header: {
+                Text("Get started")
+            } footer: {
+                Text("Connect either service to start chatting. Run openclaw qr on your gateway to get a setup code.")
+            }
+        } else if node.hasGateway && node.status != .connected {
+            Section("OpenClaw") {
+                if node.status == .idle || node.status == .error {
+                    Button("Reconnect to OpenClaw", systemImage: "arrow.clockwise") { node.start() }
+                } else {
+                    Text(node.status == .pending ? "Awaiting gateway approval" : "Connecting to OpenClaw…")
+                }
+            }
+        }
     }
 
     var body: some View {
@@ -136,7 +242,7 @@ struct ChatListScreen: View {
                                 .foregroundStyle(.blue)
                                 .font(.title3)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Shared text ready — tap a chat to send")
+                                Text("Select a Telegram chat to review shared text")
                                     .font(.caption.weight(.semibold))
                                 Text(shared)
                                     .font(.caption)
@@ -149,43 +255,68 @@ struct ChatListScreen: View {
                         }
                     }
                 }
-                section("📌  Pinned", pinnedRows)
-                section("🤖  Agents", agentRows)
-                section("Chats", peopleRows)
+                connections
+                let agents = standaloneAgents
+                let rows = matches
+                section("Pinned", rows.filter { isPinned($0) }, agents: agents.filter { isPinned($0) })
+                section("Agents", rows.filter { !isPinned($0) && isAgent($0) }, agents: agents.filter { !isPinned($0) })
+                section("Chats", rows.filter { !isPinned($0) && !isAgent($0) })
+                if !filteredRows.isEmpty {
+                    DisclosureGroup("Filtered chats (\(filteredRows.count))") {
+                        ForEach(filteredRows) { row in
+                            NavigationLink(value: row) { rowLabel(row) }
+                        }
+                    }
+                }
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Chats")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { showLiveVoice = true } label: { Image(systemName: "waveform") }
+            .searchable(text: $query, prompt: "Chats and agents")
+            .sheet(isPresented: $showLogin) { LoginView() }
+            .sheet(item: $linking) { row in
+                NavigationStack {
+                    InboxLinkOptions(chatID: row.id)
+                        .toolbar { Button("Done") { linking = nil } }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showAgentSettings = true } label: { Image(systemName: "brain.head.profile") }
-                }
-            }
-            .sheet(isPresented: $showAgentSettings) {
-                AgentSettingsScreen(isPresented: $showAgentSettings)
-            }
-            .sheet(isPresented: $showLiveVoice) {
-                LiveVoiceView(isPresented: $showLiveVoice)
             }
             .overlay {
-                if store.rows.isEmpty {
-                    ProgressView(store.isLoading ? "Loading…" : "No chats")
+                if matches.isEmpty && filteredRows.isEmpty && standaloneAgents.isEmpty {
+                    if !query.isEmpty && (telegramReady || node.status == .connected) {
+                        ContentUnavailableView.search(text: query)
+                    } else if telegramReady && !node.hasGateway {
+                        if store.isLoading { ProgressView() }
+                        else { ContentUnavailableView("No chats", systemImage: "bubble.left.and.bubble.right") }
+                    }
                 }
             }
             .refreshable { await store.load() }
-            .task {
+            .task(id: telegramReady) {
+                if !telegramReady {
+                    path.removeAll()
+                    draftBodyByChatId.removeAll()
+                    await store.load()
+                    if appState.pendingNotificationChatId != nil || hasPendingShare { showLogin = true }
+                    return
+                }
+                showLogin = false
                 await store.load()
+                guard !Task.isCancelled else { return }
                 loadPendingShares()
                 openPendingDraft()
                 openPendingNotification()
             }
+            .navigationDestination(item: $selectedAgent) { agent in
+                GatewayConversation(agentID: agent.id, name: agent.name)
+            }
+            .onChange(of: node.voiceGatewayIdentity) { _, _ in selectedAgent = nil }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active {
+                guard phase == .active else { return }
+                if telegramReady {
                     loadPendingShares()
                     openPendingDraft()
                     openPendingNotification()
+                } else if hasPendingShare {
+                    showLogin = true
                 }
             }
             .onChange(of: appState.pendingNotificationChatId) { _, _ in
@@ -200,6 +331,8 @@ struct ChatListScreen: View {
                 ChatDetailScreen(
                     chatId: row.id,
                     title: row.title,
+                    canMatchByTitle: row.identity.canMatchByTitle,
+                    canLink: !row.secret && row.identity.filterReason == nil,
                     initialDraft: draftBodyByChatId[row.id] ?? pendingShareText ?? ""
                 )
             }
@@ -217,9 +350,26 @@ struct ChatListScreen: View {
     }
 
     @ViewBuilder
-    private func section(_ title: String, _ rows: [ChatRow]) -> some View {
-        if !rows.isEmpty {
+    private func section(_ title: String, _ rows: [ChatRow], agents: [OpenClawNodeService.OCAgent] = []) -> some View {
+        if !rows.isEmpty || !agents.isEmpty {
             Section(title) {
+                ForEach(agents) { agent in
+                    Button { selectedAgent = agent } label: {
+                        HStack(spacing: 12) {
+                            initialsCircle(agent.name, agent: true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(agent.name).font(.headline)
+                                Text("OpenClaw").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .foregroundStyle(.primary)
+                    .swipeActions(edge: .leading) { pinButton(agent) }
+                    .contextMenu { pinButton(agent) }
+                }
                 ForEach(rows) { row in
                     NavigationLink(value: row) {
                         rowLabel(row)
@@ -228,11 +378,11 @@ struct ChatListScreen: View {
                         Button {
                             togglePin(row)
                         } label: {
-                            Label(pinned.contains(row.id) ? "Unpin" : "Pin",
-                                  systemImage: pinned.contains(row.id) ? "pin.slash" : "pin")
+                            Label(isPinned(row) ? "Unpin" : "Pin",
+                                  systemImage: isPinned(row) ? "pin.slash" : "pin")
                         }.tint(.yellow)
                     }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         if !row.secret {
                             Button {
                                 toggleAgent(row)
@@ -246,10 +396,11 @@ struct ChatListScreen: View {
                         Button {
                             togglePin(row)
                         } label: {
-                            Label(pinned.contains(row.id) ? "Unpin" : "Pin",
-                                  systemImage: pinned.contains(row.id) ? "pin.slash" : "pin")
+                            Label(isPinned(row) ? "Unpin" : "Pin",
+                                  systemImage: isPinned(row) ? "pin.slash" : "pin")
                         }
                         if !row.secret {
+                            Button("Inbox link", systemImage: "link") { linking = row }
                             Button {
                                 toggleAgent(row)
                             } label: {
@@ -271,6 +422,18 @@ struct ChatListScreen: View {
         }
     }
 
+    private func pinButton(_ agent: OpenClawNodeService.OCAgent) -> some View {
+        Button(isPinned(agent) ? "Unpin" : "Pin", systemImage: isPinned(agent) ? "pin.slash" : "pin") {
+            inbox.togglePin(agent.id, gateway: node.voiceGatewayIdentity)
+        }.tint(.yellow)
+    }
+
+    private var hasPendingShare: Bool {
+        let defaults = UserDefaults(suiteName: SharedDataStore.appGroupId)
+        return defaults?.data(forKey: "pendingMercuryDraft") != nil
+            || defaults?.stringArray(forKey: "pendingShares")?.isEmpty == false
+    }
+
     private func loadPendingShares() {
         let defaults = UserDefaults(suiteName: SharedDataStore.appGroupId)
         guard let items = defaults?.stringArray(forKey: "pendingShares"), !items.isEmpty else { return }
@@ -286,6 +449,8 @@ struct ChatListScreen: View {
 
     private func openPendingNotification() {
         guard let chatId = appState.pendingNotificationChatId else { return }
+        guard telegramReady else { showLogin = true; return }
+        selectedAgent = nil
         if let row = store.rows.first(where: { $0.id == chatId }) {
             appState.pendingNotificationChatId = nil
             if path.last?.id != row.id { path.append(row) }
@@ -293,14 +458,7 @@ struct ChatListScreen: View {
             appState.pendingNotificationChatId = nil
             Task {
                 guard let chat = try? await TDLibManager.shared.client?.getChat(chatId: chatId) else { return }
-                let row = ChatRow(
-                    id: chat.id,
-                    title: chat.title,
-                    subtitle: "",
-                    secret: chat.isSecretConversation,
-                    unread: chat.unreadCount,
-                    date: chat.lastMessage?.date ?? 0
-                )
+                let row = await ChatRow(chat: chat)
                 await MainActor.run {
                     if path.last?.id != row.id { path.append(row) }
                 }
@@ -315,7 +473,8 @@ struct ChatListScreen: View {
             options: [.caseInsensitive, .diacriticInsensitive],
             locale: .current
         )
-        guard let row = store.rows.first(where: {
+        guard !normalized.isEmpty, let row = visibleRows.first(where: {
+            guard $0.identity.canMatchByTitle else { return false }
             let title = $0.title.folding(
                 options: [.caseInsensitive, .diacriticInsensitive],
                 locale: .current
@@ -327,7 +486,7 @@ struct ChatListScreen: View {
     }
 
     private func rowLabel(_ row: ChatRow) -> some View {
-        let isAgent = !row.secret && agentChats.contains(row.id)
+        let isAgent = row.identity.filterReason == nil && isAgent(row)
         let agentId = LiveVoiceService.shared.agentId(forChat: row.id)
         return HStack(spacing: 12) {
             initialsCircle(row.title, agent: isAgent)
@@ -335,14 +494,17 @@ struct ChatListScreen: View {
                 HStack(spacing: 6) {
                     if row.secret { Image(systemName: "lock.fill").foregroundStyle(.green) }
                     Text(row.title).font(.headline).lineLimit(1)
-                    if pinned.contains(row.id) {
+                    if isPinned(row) {
                         Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary)
                     }
                 }
-                if isAgent && !agentId.isEmpty {
+                if let agent = groupedAgent(row) {
+                    Text("Telegram + " + agent.name + " · OpenClaw")
+                        .font(.caption).foregroundStyle(Color.carolina).lineLimit(1)
+                } else if isAgent && !agentId.isEmpty {
                     Text("agent: \(agentId)").font(.caption2).foregroundStyle(Color.carolina)
                 } else {
-                    Text(row.subtitle).font(.subheadline)
+                    Text(row.identity.filterReason ?? row.subtitle).font(.subheadline)
                         .foregroundStyle(.secondary).lineLimit(1)
                 }
             }
@@ -361,6 +523,10 @@ struct ChatListScreen: View {
     // MARK: - Actions
 
     private func togglePin(_ row: ChatRow) {
+        if let agent = groupedAgent(row), isPinned(agent) {
+            inbox.togglePin(agent.id, gateway: node.voiceGatewayIdentity)
+            if !pinned.contains(row.id) { return }
+        }
         let on = !pinned.contains(row.id)
         PinStore.setPinned(row.id, on)
         if on { pinned.insert(row.id) } else { pinned.remove(row.id) }
@@ -374,7 +540,14 @@ struct ChatListScreen: View {
             agentChats.insert(row.id)
             // Seed an agent id from the title (editable via "Set agent id").
             var aid = LiveVoiceService.shared.agentId(forChat: row.id)
-            if aid.isEmpty { aid = LiveVoiceService.defaultAgentId(fromTitle: row.title) }
+            if aid.isEmpty {
+                guard row.identity.canMatchByTitle else {
+                    agentIdDraft = ""
+                    editing = row
+                    return
+                }
+                aid = LiveVoiceService.defaultAgentId(fromTitle: row.title)
+            }
             LiveVoiceService.shared.setAgentId(aid, forChat: row.id)
             LiveVoiceService.shared.registerAgent(id: aid, name: row.title)
         } else {

@@ -3,6 +3,7 @@ import SwiftUI
 struct WatchAgentConversation: View {
     var chatId: Int64?
     var chatTitle = ""
+    var canMatchByTitle = false
 
     private let voice = LiveVoiceService.shared
     private let node = OpenClawNodeService.shared
@@ -12,7 +13,7 @@ struct WatchAgentConversation: View {
         if let selection { return selection }
         guard let chatId else { return voice.defaultAgentId }
         let saved = voice.agentId(forChat: chatId)
-        return saved.isEmpty ? node.agent(forChatTitle: chatTitle)?.id ?? "" : saved
+        return saved.isEmpty && canMatchByTitle ? node.agent(forChatTitle: chatTitle)?.id ?? "" : saved
     }
 
     private var agents: [OpenClawNodeService.OCAgent] {

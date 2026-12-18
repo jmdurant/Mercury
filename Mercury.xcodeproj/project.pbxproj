@@ -103,6 +103,7 @@
 		B00SEC032D0A000000000002 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B00SEC022D0A000000000002 /* PrivacyInfo.xcprivacy */; };
 		C00WID012D0B000000000001 /* SharedDataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00WID002D0B000000000001 /* SharedDataStore.swift */; };
 		C00WID032D0B000000000002 /* UnreadCountBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00WID022D0B000000000002 /* UnreadCountBridge.swift */; };
+		9CA1D340B5AA26F070C93501 /* TelegramChatList.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CA1D340B5AA26F070C93500 /* TelegramChatList.swift */; };
 		C00WID052D0B000000000003 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00WID042D0B000000000003 /* NotificationService.swift */; };
 		D00LOC012D0C000000000001 /* SendLocationSubpage.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00LOC002D0C000000000001 /* SendLocationSubpage.swift */; };
 		D00LOC032D0C000000000002 /* SendLocationViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00LOC022D0C000000000002 /* SendLocationViewModel.swift */; };
@@ -174,6 +175,7 @@
 		DDC1A0000000000000000048 /* Message+.swift in Sources */ = {isa = PBXBuildFile; fileRef = A05C1AC42BECCF4B00724B6E /* Message+.swift in Sources */; };
 		DDC1A000000000000000004B /* SharedDataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00WID002D0B000000000001 /* SharedDataStore.swift in Sources */; };
 		DDC1A000000000000000004C /* UnreadCountBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00WID022D0B000000000002 /* UnreadCountBridge.swift in Sources */; };
+		9CA1D340B5AA26F070C93502 /* TelegramChatList.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CA1D340B5AA26F070C93500 /* TelegramChatList.swift in Sources */; };
 		DDC1A000000000000000004D /* ChatFolder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B6D223E2C39BC2B008A1054 /* ChatFolder.swift in Sources */; };
 		DDC1A000000000000000004E /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B0B6CB62CD64F6100BB6A94 /* AppState.swift in Sources */; };
 		DDC1A000000000000000004F /* LoginViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A080D89C2CD64B1700920564 /* LoginViewModel.swift in Sources */; };
@@ -364,6 +366,7 @@
 		B00SEC022D0A000000000002 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = "Mercury Watch App/PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
 		C00WID002D0B000000000001 /* SharedDataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedDataStore.swift; sourceTree = "<group>"; };
 		C00WID022D0B000000000002 /* UnreadCountBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnreadCountBridge.swift; sourceTree = "<group>"; };
+		9CA1D340B5AA26F070C93500 /* TelegramChatList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramChatList.swift; sourceTree = "<group>"; };
 		C00WID042D0B000000000003 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		D00LOC002D0C000000000001 /* SendLocationSubpage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendLocationSubpage.swift; sourceTree = "<group>"; };
 		D00LOC022D0C000000000002 /* SendLocationViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendLocationViewModel.swift; sourceTree = "<group>"; };
@@ -840,6 +843,7 @@
 				A080D8BD2CD78CE600920564 /* Components */,
 				C00WID002D0B000000000001 /* SharedDataStore.swift */,
 				C00WID022D0B000000000002 /* UnreadCountBridge.swift */,
+				9CA1D340B5AA26F070C93500 /* TelegramChatList.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -1300,6 +1304,7 @@
 				B00SEC012D0A000000000001 /* KeychainService.swift in Sources */,
 				C00WID012D0B000000000001 /* SharedDataStore.swift in Sources */,
 				C00WID032D0B000000000002 /* UnreadCountBridge.swift in Sources */,
+				9CA1D340B5AA26F070C93501 /* TelegramChatList.swift in Sources */,
 				C00WID052D0B000000000003 /* NotificationService.swift in Sources */,
 				9B0B6CB72CD64F6100BB6A94 /* AppState.swift in Sources */,
 				A080D8C42CD9666C00920564 /* ChatNotificationSettings+.swift in Sources */,
@@ -1397,6 +1402,7 @@
 				DDC1A0000000000000000048 /* Message+.swift in Sources */,
 				DDC1A000000000000000004B /* SharedDataStore.swift in Sources */,
 				DDC1A000000000000000004C /* UnreadCountBridge.swift in Sources */,
+				9CA1D340B5AA26F070C93502 /* TelegramChatList.swift in Sources */,
 				DDC1A000000000000000004D /* ChatFolder.swift in Sources */,
 				DDC1A000000000000000004E /* AppState.swift in Sources */,
 				DDC1A000000000000000004F /* LoginViewModel.swift in Sources */,

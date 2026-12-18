@@ -11,6 +11,9 @@ import dev.g000sha256.tdl.dto.AuthorizationState
 import dev.g000sha256.tdl.dto.Chat
 import dev.g000sha256.tdl.dto.ChatTypePrivate
 import dev.g000sha256.tdl.dto.ChatTypeSecret
+import dev.g000sha256.tdl.dto.ChatTypeSupergroup
+import dev.g000sha256.tdl.dto.BlockListMain
+import dev.g000sha256.tdl.dto.UserTypeDeleted
 import dev.g000sha256.tdl.dto.UserTypeRegular
 import dev.g000sha256.tdl.dto.SecretChatStateReady
 import dev.g000sha256.tdl.dto.SecretChatStateClosed
@@ -164,11 +167,12 @@ object AndroidTdlibHelper {
                 emit("chats_dirty", "")
             }
         }
-        scope.launch {
-            td.chatLastMessageUpdates.collect { emit("chats_dirty", "") }
-        }
-        scope.launch {
-            td.chatReadInboxUpdates.collect { emit("chats_dirty", "") }
+        listOf(
+            td.chatLastMessageUpdates, td.chatReadInboxUpdates, td.chatTitleUpdates,
+            td.chatPositionUpdates, td.chatAddedToListUpdates, td.chatRemovedFromListUpdates,
+            td.chatDraftMessageUpdates, td.chatBlockListUpdates, td.userUpdates, td.supergroupUpdates
+        ).forEach { updates ->
+            scope.launch { updates.collect { emit("chats_dirty", "") } }
         }
     }
 
@@ -296,6 +300,16 @@ object AndroidTdlibHelper {
 
     private suspend fun chatRow(td: TdlClient, chat: Chat, me: Long?): JSONObject {
         val secret = chat.type as? ChatTypeSecret
+        val peer = (chat.type as? ChatTypePrivate)?.userId
+        val user = (peer ?: secret?.userId)?.let {
+            val result = td.getUser(it)
+            if (result is TdlResult.Success) result.result else null
+        }
+        val group = (chat.type as? ChatTypeSupergroup)?.let {
+            val result = td.getSupergroup(it.supergroupId)
+            if (result is TdlResult.Success) result.result else null
+        }
+        val status = user?.verificationStatus ?: group?.verificationStatus
         val last = chat.lastMessage
         val state = if (secret != null) {
             val result = td.getSecretChat(secret.secretChatId)
@@ -314,7 +328,11 @@ object AndroidTdlibHelper {
         return JSONObject().put("id", chat.id).put("title", chat.title)
             .put("subtitle", subtitle).put("unread", chat.unreadCount).put("date", last?.date ?: 0)
             .put("secretState", state).put("timer", chat.messageAutoDeleteTime)
-            .put("canStartSecret", regularPeer(td, chat, me) != null)
+            .put("firstName", user?.firstName).put("lastName", user?.lastName)
+            .put("username", (user?.usernames ?: group?.usernames)?.activeUsernames?.firstOrNull())
+            .put("deleted", user?.type is UserTypeDeleted).put("blocked", chat.blockList is BlockListMain)
+            .put("scam", status?.isScam == true).put("fake", status?.isFake == true)
+            .put("canStartSecret", peer != null && me != null && peer != me && user?.type is UserTypeRegular)
     }
 
     fun createSecret(chatId: Long) {
@@ -359,10 +377,10 @@ object AndroidTdlibHelper {
             if (chatsRes is TdlResult.Success) {
                 for (chatId in chatsRes.result.chatIds) {
                     val chatRes = td.getChat(chatId)
-                    if (chatRes is TdlResult.Success) {
-                        val item = chatRow(td, chatRes.result, myId)
-                        arr.put(item)
-                    }
+                    if (chatRes !is TdlResult.Success) continue
+                    val chat = chatRes.result
+                    if (chat.positions.none { it.list is ChatListMain && it.order != 0L }) continue
+                    arr.put(chatRow(td, chat, myId))
                 }
             }
             mainHandler.post { onResult(arr.toString()) }

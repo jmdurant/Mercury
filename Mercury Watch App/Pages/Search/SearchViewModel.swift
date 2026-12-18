@@ -57,12 +57,14 @@ class SearchViewModel {
                 guard let chat = try await TDLibManager.shared.client?.getChat(chatId: chatId)
                 else { continue }
 
-                let avatar = chat.toAvatarModel()
+                let identity = await chat.listIdentity()
+                var avatar = chat.toAvatarModel()
+                avatar.letters = String(identity.title.prefix(1))
                 let date = Date(timeIntervalSince1970: TimeInterval(chat.lastMessage?.date ?? 0))
 
                 items.append(ChatCellModel(
                     id: chat.id,
-                    title: chat.title,
+                    title: identity.title,
                     time: date.stringDescription,
                     avatar: avatar,
                     isMuted: chat.notificationSettings.muteFor != 0,
@@ -95,7 +97,7 @@ class SearchViewModel {
             for message in result.messages {
                 let chatTitle: String
                 if let chat = try? await TDLibManager.shared.client?.getChat(chatId: message.chatId) {
-                    chatTitle = chat.title
+                    chatTitle = await chat.listIdentity().title
                 } else {
                     chatTitle = "Chat"
                 }

@@ -409,7 +409,7 @@ enum PlatformTelegram {
 
     static func choosePhoto(_ chat: TelegramChatRow) {
         #if os(Android)
-        AndroidPlatform.shared.tdlibChoosePhoto(chat: chat.id, title: chat.title, allowOnce: chat.canStartSecret)
+        AndroidPlatform.shared.tdlibChoosePhoto(chat: chat.id, title: chat.identity.title, allowOnce: chat.canStartSecret)
         #endif
     }
 

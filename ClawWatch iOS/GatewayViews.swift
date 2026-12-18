@@ -441,22 +441,52 @@ struct GatewayConversation: View {
     }
 }
 
-struct GatewayChats: View {
+extension OpenClawNodeService {
+    var inboxAgents: [OCAgent] {
+        guard status == .connected else { return [] }
+        return agents.isEmpty ? [.init(id: agentsDefaultId, name: "Gateway agent")] : agents
+    }
+
+    @MainActor
+    func inboxAgent(for chat: Int64) -> OCAgent? {
+        guard let id = ConversationInbox.shared.linkedAgent(chat, gateway: voiceGatewayIdentity) else { return nil }
+        return inboxAgents.first { $0.id == id }
+    }
+}
+
+/// Grouping two entry points never changes the Telegram command allowlist.
+struct InboxLinkOptions: View {
+    let chatID: Int64
     private let node = OpenClawNodeService.shared
-    @Binding var selection: OpenClawNodeService.OCAgent?
+    private let inbox = ConversationInbox.shared
 
     var body: some View {
-        if node.agents.isEmpty {
-            Button { selection = .init(id: node.agentsDefaultId, name: "Agent") } label: {
-                Label("Gateway agent", systemImage: "person.crop.circle")
-            }
-        } else {
-            ForEach(node.agents) { agent in
-                Button { selection = agent } label: {
-                    Label(agent.name, systemImage: "person.crop.circle")
+        let gateway = node.voiceGatewayIdentity
+        let current = inbox.linkedAgent(chatID, gateway: gateway)
+        List {
+            if let current {
+                Section("Linked agent") {
+                    Text(node.agents.first { $0.id == current }?.name ?? current)
+                    Button("Unlink from inbox") { inbox.link(chat: chatID, to: nil, gateway: gateway) }
                 }
             }
+            Section {
+                if node.agents.isEmpty {
+                    Text("Connect OpenClaw to link an agent.").foregroundStyle(.secondary)
+                }
+                ForEach(node.agents) { agent in
+                    if inbox.linkedChat(agent.id, gateway: gateway) == nil {
+                        Button("Link " + agent.name) { inbox.link(chat: chatID, to: agent.id, gateway: gateway) }
+                    } else if current != agent.id {
+                        Text(agent.name + " · Already linked").foregroundStyle(.secondary)
+                    }
+                }
+            } footer: {
+                Text("One inbox entry with separate histories. Talk uses the linked agent. Device access stays unchanged.")
+            }
         }
+        .disabled(LiveVoiceService.shared.callActive)
+        .navigationTitle("Inbox link")
     }
 }
 

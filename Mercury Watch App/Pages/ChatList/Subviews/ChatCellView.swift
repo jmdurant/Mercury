@@ -172,6 +172,8 @@ struct ChatCellModel: Identifiable {
     var isMuted: Bool
     var isPinned: Bool
     var isSecretChat: Bool = false
+    var filterReason: String?
+    var supergroupID: Int64?
     
     var messageStyle: MessageStyle?
     var unreadBadgeStyle: UnreadStyle?
@@ -198,6 +200,8 @@ extension ChatCellModel: Hashable {
         return lhs.id == rhs.id &&
                 lhs.position == rhs.position &&
                 lhs.title == rhs.title &&
+                lhs.filterReason == rhs.filterReason &&
+                lhs.isSecretChat == rhs.isSecretChat &&
                 lhs.time == rhs.time &&
                 lhs.avatar == rhs.avatar &&
                 lhs.isMuted == rhs.isMuted &&

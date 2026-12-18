@@ -10,7 +10,9 @@ import SwiftUI
 
 struct AgentSettingsScreen: View {
 
-    @Binding var isPresented: Bool
+    @State private var showLogin = false
+    @State private var confirmSignOut = false
+    private let app = AppState.shared
     @AppStorage("appAppearance") private var appearance: AppAppearance = .system
     @State private var token: String = AutoResponderStore.token ?? ""
     @State private var log: [String] = AutoResponderStore.auditLog()
@@ -39,6 +41,15 @@ struct AgentSettingsScreen: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Connections") {
+                    NavigationLink("Gateway setup") { GatewaySetup() }
+                    if node.hasGateway { GatewayStatus() }
+                    if app.isAuthenticated == true || app.isMock {
+                        Button("Sign out of Telegram", role: .destructive) { confirmSignOut = true }
+                    } else {
+                        Button("Connect Telegram") { showLogin = true }
+                    }
+                }
                 // MARK: Appearance
                 Section {
                     Picker(selection: $appearance) {
@@ -73,14 +84,6 @@ struct AgentSettingsScreen: View {
                     Text("Agent may access")
                 } footer: {
                     Text("These permissions apply to OpenClaw and designated Telegram chats.")
-                }
-
-                // MARK: Node (primary setup)
-                Section {
-                    if node.hasGateway { GatewayStatus() }
-                    NavigationLink("Gateway setup") { GatewaySetup() }
-                } header: {
-                    Text("OpenClaw")
                 }
 
                 // MARK: Live voice (knobs)
@@ -224,7 +227,20 @@ struct AgentSettingsScreen: View {
                     Text("Clears the gateway URL, tokens, agents, voice config, and this device's identity. You'll reconfigure and re-approve.")
                 }
             }
-            .navigationTitle("Agent Access")
+            .navigationTitle("Settings")
+            .onAppear {
+                defaultAgent = voice.defaultAgentId
+                voiceBackend = voice.backend
+                voiceModel = voice.talkModel
+                log = AutoResponderStore.auditLog()
+            }
+            .sheet(isPresented: $showLogin) { LoginView() }
+            .onChange(of: app.isAuthenticated) { _, ready in if ready == true { showLogin = false } }
+            .confirmationDialog("Sign out of Telegram on this iPhone?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                Button("Sign out", role: .destructive) { LoginViewModel.logout() }
+            } message: {
+                Text("Secret Chats on this device will be lost. Your OpenClaw connection stays active.")
+            }
             .sheet(isPresented: $showWatchScanner) {
                 NavigationStack {
                     QRScannerView { code in
@@ -255,11 +271,6 @@ struct AgentSettingsScreen: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("This unpairs this device from the gateway and clears all config.")
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { isPresented = false }
-                }
             }
         }
     }

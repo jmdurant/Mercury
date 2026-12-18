@@ -29,62 +29,26 @@ extension ChatListViewModel {
         return []
     }
     
-    /// This function given a set of Ids return the ``Chat`` data downloaded with ``loadChatIds``
-    func loadChats(ids: [Int64]) async -> [Chat] {
-        
-        var chatsData = [Chat]()
-        
-        do {
-            
-            chatsData = try await withThrowingTaskGroup(of: Chat?.self) { group in
-                for id in ids {
-                    group.addTask {
-                        try await TDLibManager.shared.client?.getChat(chatId: id)
-                    }
-                }
-                
-                var chats: [Chat] = []
-                for try await chat in group {
-                    if let chat { chats.append(chat) }
-                }
-                
-                return chats
-            }
-            
-        } catch {
-            self.logger.log(error, level: .error)
-        }
-        
-        return chatsData
-        
-    }
-    
-    func chatCellModelFrom(_ chat: Chat) -> ChatCellModel {
-        
+    static func chatCellModelFrom(_ chat: Chat, position: ChatPosition) async -> ChatCellModel {
+        let identity = await chat.listIdentity()
         let date = Date(fromUnixTimestamp: chat.lastMessage?.date ?? 0)
-        
-        var userId: Int64? = nil
-        var isSecret = false
-        if case .chatTypePrivate(let data) = chat.type {
-            userId = data.userId
-        } else if case .chatTypeSecret(let data) = chat.type {
-            userId = data.userId
-            isSecret = true
-        }
-        
         var avatar = chat.toAvatarModel()
-        avatar.userId = userId
-        
-        let position = chat.positions.first(where: { $0.list == folder.chatList })
-        let positionOrder = position?.order.rawValue
-        let isPinned = position?.isPinned ?? false
-        let isMuted = chat.notificationSettings.muteFor != 0
-        
-        var messageStyle: ChatCellModel.MessageStyle? = nil
-        if !isSecret, chat.lastMessage?.hidesPreview != true, let message = chat.lastMessage?.description {
-            messageStyle = .message(message)
+        avatar.userId = chat.listUserID
+        avatar.letters = String(identity.title.prefix(1))
+
+        var messageStyle: ChatCellModel.MessageStyle?
+        if let reason = identity.filterReason {
+            messageStyle = .message(AttributedString(reason))
+        } else if !chat.isSecretConversation, let message = chat.lastMessage, !message.hidesPreview {
+            var preview = message.description
+            if chat.isGroup, let name = await message.senderId.username() {
+                var sender = AttributedString(name + ": ")
+                sender.foregroundColor = .white
+                preview = sender + preview
+            }
+            messageStyle = .message(preview)
         }
-        
+
         var unreadBadgeStyle: ChatCellModel.UnreadStyle? = nil
         if chat.unreadMentionCount != 0 {
             unreadBadgeStyle = .mention
@@ -96,24 +60,17 @@ extension ChatListViewModel {
         
         return ChatCellModel(
             id: chat.id,
-            position: positionOrder,
-            title: chat.title,
+            position: position.order.rawValue,
+            title: identity.title,
             time: date.stringDescription,
             avatar: avatar,
-            isMuted: isMuted,
-            isPinned: isPinned,
-            isSecretChat: isSecret,
+            isMuted: chat.notificationSettings.muteFor != 0,
+            isPinned: position.isPinned,
+            isSecretChat: chat.isSecretConversation,
+            filterReason: identity.filterReason,
+            supergroupID: chat.listSupergroupID,
             messageStyle: messageStyle,
             unreadBadgeStyle: unreadBadgeStyle
         )
     }
- 
-    func chatSortingLogic(elem1: ChatCellModel, elem2: ChatCellModel) -> Bool {
-        guard let p1 = elem1.position, let p2 = elem2.position
-        else { return true }
-        
-        // Sorting also by id does not update correctly the group chat's position
-        return p1 > p2 // && elem1.id > elem2.id
-    }
-    
 }

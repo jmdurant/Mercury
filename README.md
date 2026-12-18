@@ -10,18 +10,28 @@ AgentOnDemand (formerly ClawWatch) grew out of [Mercury](https://github.com/merc
 2. Generate a fresh [mobile setup code](https://docs.openclaw.ai/cli/qr) for each device. Keep it private.
    - **Standalone Apple Watch** — Open **Gateway setup** and enter the output of `openclaw qr --setup-code-only`. Alternatively, choose **Find on Wi-Fi** or enter the address and gateway token. Review the addresses and use **Save and connect** for manual setup. You can leave the local address empty for a tunnel.
    - **iPhone** — Run `openclaw qr` on the gateway and tap **Scan gateway QR**. Code entry, Wi-Fi discovery and manual setup are available on the same screen.
-   - **Watch with an iPhone** — On the iPhone, open the gear and choose **Scan gateway QR for Watch**. Scan a second, fresh gateway code and open the Watch app promptly. The phone queues the code over WatchConnectivity. The Watch pairs directly under its own identity.
+   - **Watch with an iPhone** — On the iPhone, open **Settings** and choose **Scan gateway QR for Watch**. Scan a second, fresh gateway code and open the Watch app promptly. The phone queues the code over WatchConnectivity. The Watch pairs directly under its own identity.
    - **Wear OS** — Choose **Gateway setup** on the watch and enter the output of `openclaw qr --setup-code-only`. You can also use **Find on Wi-Fi** or enter a URL and gateway token. Pair the watch separately from your phone.
-   - **Android phone** — Open **OpenClaw** and scan the gateway QR or paste a setup code. You can also use local discovery or manual connection.
+   - **Android phone** — Open **Gateway setup** from Chats or Settings and scan the gateway QR or paste a setup code. You can also use local discovery or manual connection.
 3. If approval is pending, review `openclaw devices list` on the gateway. Verify the device and requested access, then run `openclaw devices approve <requestId>` with the full ID. If commands need separate approval, check `openclaw nodes pending` and use `openclaw nodes approve <nodeRequestId>` for the matching command request. [Device approvals](https://docs.openclaw.ai/cli/devices) and [node approvals](https://docs.openclaw.ai/cli/nodes) have distinct IDs.
-4. Open **Agents** and choose who you want to talk to. On Apple Watch, use **Chat** for text and the waveform button to return to voice. The gateway must authorize the relevant operator scopes. If the code only grants node access, pair with a fresh code that includes operator access or enter a gateway token in **Gateway setup**.
+4. Choose an agent under **Agents** in **Chats**. On Apple Watch, use **Chat** for text and the waveform button to return to voice. The gateway must authorize the relevant operator scopes. If the code only grants node access, pair with a fresh code that includes operator access or enter a gateway token in **Gateway setup**.
+
+### Chats, Talk and Settings
+
+**Chats** opens first on every device. Connect either service to start. The inbox shows pinned conversations, OpenClaw agents and Telegram chats. Deleted or blocked accounts and chats marked as scam or fake by Telegram are grouped under **Filtered chats**. Chats with no readable name get a fallback label and stay visible unless explicitly flagged.
+
+To group a Telegram conversation with a gateway agent, open the Telegram conversation and choose **Inbox link** in its menu on iPhone, chat settings on Android or Wear OS, or the link button on Apple Watch. Choose an available agent. The combined row opens Telegram, with a separate OpenClaw chat for the linked agent. On a watch, use the agent button to open voice controls and **Chat** to type. Unlinking restores the separate entries. Links are local to each device and gateway and clear on Telegram sign-out. Secret Chats and filtered chats cannot be linked.
+
+An inbox link routes live voice to the agent and leaves Telegram command permissions unchanged. **Mark as agent** is a separate permission for incoming Telegram commands. Matching names or an existing voice preference never merge rows.
+
+On phones, **Talk** opens hands-free and hold-to-talk controls for the selected agent. **Settings** contains gateway and Telegram account setup, permissions and voice configuration. On watches, agents open directly to voice, and Telegram remains available without a paired phone.
 
 ### Text and voice sessions
 
 - **Message** sends text to the selected agent. On Apple Watch, **Chat** opens the text conversation.
 - **Talk** starts a hands-free call. Use **Mute** to pause microphone input, **Unmute** to resume and **End** to hang up.
 - **Hold to talk** sends live voice to that agent only while pressed. Keep holding until the mic is ready. Releasing during connection cancels the attempt. Releasing after you speak leaves playback available for the reply. Press again for another turn, switch to **Talk** for hands-free or tap **End**. An idle hold session closes after two minutes.
-- **Telegram** text and voice notes go to the Telegram chat. In linked chats, the agent controls send live audio to the selected voice service. They do not forward Telegram messages or recordings. The Watch **Push-to-Talk** shortcut opens the controls without starting a call. On iPhone, system Push-to-Talk remains available under voice options.
+- **Telegram** text and voice notes go to the Telegram chat. In linked chats, the agent controls send live audio to the selected voice service. They do not forward Telegram messages or recordings. The Watch **Push-to-Talk** shortcut opens the controls without starting a call. On iPhone, system Push-to-Talk is available under **Talk**.
 
 Direct text uses [OpenClaw WebChat](https://docs.openclaw.ai/web/webchat) over an operator socket. It loads up to 60 recent messages through `chat.history`, submits text with `chat.send` and displays streaming replies. Each named agent uses a stable `agent:<id>:agentondemand-chat` session across devices. In-conversation OpenClaw Talk uses the same session key. The gateway and provider control transcript persistence and how much history is available. Telegram and custom voice servers manage their own histories. Reconnecting reloads history without resending an interrupted message.
 
@@ -33,7 +43,7 @@ Choose **New thread → Incognito** in the Control UI before typing. An Incognit
 
 ### Optional Telegram sign-in
 
-Open **Telegram** on a phone or Wear OS, or **Connect Telegram** on Apple Watch. Use a phone number, or on Apple devices scan the displayed Telegram QR using an existing Telegram session on another device. On Apple Watch, phone number entry is under **Info**. The [Telegram login QR](https://core.telegram.org/api/qr-login) is separate from the gateway setup QR.
+Choose **Connect Telegram** during initial setup or open the Telegram connection in **Settings**. Use a phone number, or on Apple devices scan the displayed Telegram QR using an existing Telegram session on another device. On Apple Watch, phone number entry is under **Info**. The [Telegram login QR](https://core.telegram.org/api/qr-login) is separate from the gateway setup QR.
 
 ### Telegram privacy on each device
 
@@ -41,7 +51,7 @@ Open **Telegram** on a phone or Wear OS, or **Connect Telegram** on Apple Watch.
 
 | Device | Start a Secret Chat | Change a timer | Send a one-time attachment in an eligible ordinary one-to-one chat |
 | --- | --- | --- | --- |
-| iPhone | Open a contact’s chat and choose the timer menu → New Secret Chat | Timer menu → Disappearing messages | In the timer menu enable **Send next photo or voice note once**. Select a photo or record a Telegram voice note. |
+| iPhone | Open a contact’s chat and choose the chat settings menu → New Secret Chat | Chat settings menu → Disappearing messages | In the chat settings menu enable **Send next photo or voice note once**. Select a photo or record a Telegram voice note. |
 | Apple Watch | From the chat list choose New → Secret Chat and select a contact | Timer button in the chat | In the voice recorder select the circled **1**, then send. |
 | Android phone | Chat settings → New Secret Chat → Start Secret Chat | Chat settings → Disappearing messages | Choose **View once** in the photo preview or **Send once** while recording. |
 | Wear OS | Chat settings → New Secret Chat → Start Secret Chat | Chat settings → Disappearing messages | Choose **Send once** while recording a voice note. |
@@ -197,7 +207,7 @@ Directions use [Apple Maps](https://developer.apple.com/documentation/mapkit/uni
 
 ### 3. Live voice
 
-Choose **OpenClaw Talk** (default) or **Custom voice server** in Agent settings on iPhone, the Live Voice screen, or Live voice settings on Watch. Settings sync through iCloud; changing the service does not erase the custom server configuration.
+Choose **OpenClaw Talk** (default) or **Custom voice server** in **Settings** on iPhone, Android or Apple Watch. Settings sync through iCloud; changing the service does not erase the custom server configuration.
 
 OpenClaw Talk streams 24 kHz PCM16 audio through the Gateway WebSocket. OpenClaw owns GPT-Live conversation, interruptions, agent delegation, and saved transcripts. The app provides microphone capture, echo cancellation, playback acknowledgements, and live captions. No separate voice server, voice hostname, or OpenAI credential on the device is needed. Standalone calls outside agent conversations keep the existing `agent:<id>:clawwatch-voice` history. The gateway picks the default session when no agent is selected.
 

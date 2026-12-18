@@ -13,6 +13,7 @@ struct ChatDetailPage: View {
     @State private var vm: ChatDetailViewModel
     
     @State private var showLiveVoice = false
+    @State private var showInboxLink = false
 
     init(chatId: Int64) {
         let model: ChatDetailViewModel = AppState.shared.isMock
@@ -171,9 +172,16 @@ struct ChatDetailPage: View {
                 )
             }
         }
+        .sheet(isPresented: $showInboxLink) {
+            NavigationStack { InboxLinkOptions(chatID: vm.chatId) }
+        }
         .sheet(isPresented: $showLiveVoice) {
             NavigationStack {
-                WatchAgentConversation(chatId: vm.chatId, chatTitle: vm.chatName ?? "")
+                if vm.canLink, let agent = OpenClawNodeService.shared.inboxAgent(for: vm.chatId) {
+                    GatewayConversation(agentID: agent.id, name: agent.name)
+                } else {
+                    WatchAgentConversation(chatId: vm.chatId, chatTitle: vm.chatName ?? "", canMatchByTitle: vm.canMatchByTitle)
+                }
             }
         }
         .sheet(isPresented: $vm.showPTTView) {
@@ -246,8 +254,13 @@ struct ChatDetailPage: View {
     
     @ViewBuilder
     func toolbarActions() -> some View {
-        if !vm.isSecretChat && (vm.isAssistantChat || !LiveVoiceService.shared.agentId(forChat: vm.chatId).isEmpty
-            || OpenClawNodeService.shared.agent(forChatTitle: vm.chatName ?? "") != nil) {
+        if vm.canLink {
+            Button("Inbox link", systemImage: "link") { showInboxLink = true }
+        }
+        if vm.canLink, let agent = OpenClawNodeService.shared.inboxAgent(for: vm.chatId) {
+            Button(agent.name, systemImage: "waveform") { showLiveVoice = true }
+        } else if !vm.isSecretChat && (vm.isAssistantChat || !LiveVoiceService.shared.agentId(forChat: vm.chatId).isEmpty
+            || (vm.canMatchByTitle && OpenClawNodeService.shared.agent(forChatTitle: vm.chatName ?? "") != nil)) {
             Button("Agent voice", systemImage: "waveform") { showLiveVoice = true }
         }
 

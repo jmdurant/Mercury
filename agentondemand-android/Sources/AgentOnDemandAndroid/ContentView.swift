@@ -38,9 +38,8 @@ struct ContentView: View {
     }
     private var phoneTabs: some View {
         TabView(selection: $model.selectedTab) {
-            GatewayTab().tag("node").tabItem { Label("OpenClaw", systemImage: "house") }
-            TelegramChatsTab().tag("chats").tabItem { Label("Telegram", systemImage: "paperplane") }
-            VoiceTab().tag("voice").tabItem { Label("Voice", systemImage: "phone") }
+            ChatsTab().tag("chats").tabItem { Label("Chats", systemImage: "message") }
+            VoiceTab().tag("voice").tabItem { Label("Talk", systemImage: "phone") }
             SettingsTab().tag("settings").tabItem { Label("Settings", systemImage: "gearshape") }
         }
     }
@@ -80,58 +79,10 @@ struct VoiceTab: View {
                             .multilineTextAlignment(.center)
                     }
 
-                    Button {
-                        model.toggleVoice()
-                    } label: {
-                        Label(
-                            model.voiceState == .live || model.voiceState == .connecting ? "End" : "Talk",
-                            systemImage: model.voiceState == .live || model.voiceState == .connecting ? "xmark" : "phone.fill"
-                        )
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(model.voiceState == .live ? .red : .blue)
-
-                    if !model.userTranscript.isEmpty || !model.assistantTranscript.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if !model.userTranscript.isEmpty {
-                                Text("You: \(model.userTranscript)")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            }
-                            if !model.assistantTranscript.isEmpty {
-                                Text(model.assistantTranscript)
-                                    .font(.callout)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                        .background(Color.secondary.opacity(0.12))
-                        .cornerRadius(12)
-                    }
+                    AgentVoiceControls(agentID: model.defaultAgentId)
+                        .id(model.defaultAgentId)
 
                     VStack(alignment: .leading, spacing: 12) {
-                        Picker("Voice service", selection: $model.voiceBackend) {
-                            ForEach(VoiceBackend.allCases) { backend in
-                                Text(backend.label).tag(backend)
-                            }
-                        }
-                        .disabled(model.voiceState == .live || model.voiceState == .connecting)
-
-                        if model.voiceBackend == .openClaw {
-                            Picker("Model", selection: $model.talkModel) {
-                                ForEach(TalkModel.allCases) { m in
-                                    Text(m.label).tag(m)
-                                }
-                            }
-                            .disabled(model.voiceState == .live || model.voiceState == .connecting)
-
-                            Text(model.talkModel.explanation)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
                         if !model.agents.isEmpty {
                             Picker("Agent", selection: $model.defaultAgentId) {
                                 Text("Gateway default").tag("")
@@ -176,7 +127,9 @@ struct VoiceTab: View {
 
 }
 
-struct GatewayTab: View {
+struct GatewaySettings: View {
+    @Environment(\.dismiss) var dismiss
+    var fromInbox = false
     @State var model = AppViewModel.shared
     @State var pasteCode = ""
 
@@ -198,81 +151,66 @@ struct GatewayTab: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if model.nodeStatus == .connected {
-                    Section("Agents") {
-                        if model.agents.isEmpty {
-                            NavigationLink("Gateway agent") {
-                                GatewayChatScreen(agentID: model.agentsDefaultId, title: "Agent")
-                            }
-                        }
-                        ForEach(model.agents) { agent in
-                            NavigationLink(agent.name) {
-                                GatewayChatScreen(agentID: agent.id, title: agent.name)
-                            }
-                        }
-                    }
+        List {
+            if model.gatewayURL.isEmpty && model.remoteURL.isEmpty { pairing }
+            Section("OpenClaw Node") {
+                HStack {
+                    Text("Status")
+                    Spacer()
+                    Text(model.nodeStatus.rawValue.capitalized)
+                        .foregroundStyle(nodeStatusColor)
+                        .fontWeight(.semibold)
                 }
-                if model.gatewayURL.isEmpty && model.remoteURL.isEmpty { pairing }
-                Section("OpenClaw Node") {
-                    HStack {
-                        Text("Status")
-                        Spacer()
-                        Text(model.nodeStatus.rawValue.capitalized)
-                            .foregroundStyle(nodeStatusColor)
-                            .fontWeight(.semibold)
-                    }
-                    if !model.nodeLastEvent.isEmpty {
-                        Text(model.nodeLastEvent)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Button(
-                        model.nodeStatus == .connected || model.nodeStatus == .connecting || model.nodeStatus == .pending
-                            ? "Disconnect Node" : "Connect as Node"
-                    ) {
-                        if model.nodeStatus == .idle || model.nodeStatus == .error {
-                            model.startNode()
-                        } else {
-                            model.stopNode()
-                        }
-                    }
-                    .disabled(model.gatewayURL.isEmpty && model.remoteURL.isEmpty)
+                if !model.nodeLastEvent.isEmpty {
+                    Text(model.nodeLastEvent)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-
-                if !model.gatewayURL.isEmpty || !model.remoteURL.isEmpty { pairing }
-                NavigationLink("Manual connection") { GatewayEditor() }
-                Section("Local Network Discovery") {
-                    Button(model.isDiscovering ? "Stop Searching" : "Find Gateway on Wi-Fi") {
-                        model.toggleDiscovery()
-                    }
-                    ForEach(model.discoveredGateways) { gw in
-                        NavigationLink {
-                            GatewayEditor(discovered: gw.url)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(gw.name).font(.subheadline)
-                                Text(gw.url).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-
-                Section("Recent Agent Activity") {
-                    if model.auditLog.isEmpty {
-                        Text("No activity yet").foregroundStyle(.secondary)
+                Button(
+                    model.nodeStatus == .connected || model.nodeStatus == .connecting || model.nodeStatus == .pending
+                        ? "Disconnect Node" : "Connect as Node"
+                ) {
+                    if model.nodeStatus == .idle || model.nodeStatus == .error {
+                        model.startNode()
                     } else {
-                        ForEach(Array(model.auditLog.prefix(30).enumerated()), id: \.offset) { _, entry in
-                            Text(entry).font(.caption)
-                        }
-                        Button("Clear Log", role: .destructive) {
-                            model.clearAuditLog()
+                        model.stopNode()
+                    }
+                }
+                .disabled(model.gatewayURL.isEmpty && model.remoteURL.isEmpty)
+            }
+            if !model.gatewayURL.isEmpty || !model.remoteURL.isEmpty { pairing }
+            NavigationLink("Manual connection") { GatewayEditor() }
+            Section("Local Network Discovery") {
+                Button(model.isDiscovering ? "Stop Searching" : "Find Gateway on Wi-Fi") {
+                    model.toggleDiscovery()
+                }
+                ForEach(model.discoveredGateways) { gw in
+                    NavigationLink {
+                        GatewayEditor(discovered: gw.url)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(gw.name).font(.subheadline)
+                            Text(gw.url).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
             }
-            .navigationTitle("AgentOnDemand")
+            Section("Recent Agent Activity") {
+                if model.auditLog.isEmpty {
+                    Text("No activity yet").foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(model.auditLog.prefix(30).enumerated()), id: \.offset) { _, entry in
+                        Text(entry).font(.caption)
+                    }
+                    Button("Clear Log", role: .destructive) {
+                        model.clearAuditLog()
+                    }
+                }
+            }
+        }
+        .navigationTitle("Gateway setup")
+        .onChange(of: model.nodeStatus) { _, status in
+            if fromInbox && status == .connected { dismiss() }
         }
     }
 
@@ -294,6 +232,10 @@ struct SettingsTab: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Connections") {
+                    NavigationLink("Gateway setup") { GatewaySettings() }
+                    NavigationLink("Telegram account") { TelegramAccount() }
+                }
                 Section("Agent May Access") {
                     ForEach(AgentConsent.allCases) { consent in
                         Toggle(consent.label, isOn: Binding(
@@ -337,6 +279,24 @@ struct SettingsTab: View {
                 }
 
                 Section("Voice Options") {
+                    Picker("Voice service", selection: $model.voiceBackend) {
+                        ForEach(VoiceBackend.allCases) { backend in
+                            Text(backend.label).tag(backend)
+                        }
+                    }
+                    .disabled(model.voiceState == .live || model.voiceState == .connecting)
+                    if model.voiceBackend == .openClaw {
+                        Picker("Model", selection: $model.talkModel) {
+                            ForEach(TalkModel.allCases) { m in
+                                Text(m.label).tag(m)
+                            }
+                        }
+                        .disabled(model.voiceState == .live || model.voiceState == .connecting)
+                        Text(model.talkModel.explanation)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
                     Toggle("Auto-stop when quiet", isOn: $model.autoStopOnSilence)
                     if model.autoStopOnSilence {
                         HStack {

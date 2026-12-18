@@ -15,6 +15,8 @@ struct LiveVoiceView: View {
     @Binding var isPresented: Bool
     var chatId: Int64? = nil
     var agentLabel: String = ""
+    var suggestedAgentID: String? = nil
+    var grouped = false
 
     @Environment(\.systemPrefersReducedResourceUsage) private var prefersReducedResourceUsage
     @State private var voice = LiveVoiceService.shared
@@ -35,12 +37,6 @@ struct LiveVoiceView: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
 
-                    Picker("Voice service", selection: Binding(get: { voice.backend }, set: { voice.backend = $0 })) {
-                        ForEach(LiveVoiceService.Backend.allCases) { backend in Text(backend.label).tag(backend) }
-                    }
-                    .pickerStyle(.menu)
-                    .disabled(voice.state == .live || voice.state == .connecting)
-
                     if !voice.activeModel.isEmpty {
                         Text(voice.activeModel).font(.caption).foregroundStyle(.secondary)
                     }
@@ -53,51 +49,25 @@ struct LiveVoiceView: View {
                         .font(.subheadline.weight(.medium))
                         .multilineTextAlignment(.center)
 
-                    Button {
-                        if voice.state == .live || voice.state == .connecting {
-                            voice.stop()
-                        } else {
-                            voice.start(agentId: agentId)
-                        }
-                    } label: {
-                        Label(voice.state == .live || voice.state == .connecting ? "End" : "Talk",
-                              systemImage: voice.state == .live || voice.state == .connecting ? "phone.down.fill" : "waveform")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(voice.state == .live ? .red : .blue)
-                    .controlSize(.large)
-                    .disabled(ptt.isJoined)
-                    .disabled((voice.state == .idle || voice.state == .error)
-                              && (isPerChat || voice.backend == .custom) && effectiveAgentId.isEmpty)
-
-                    if !voice.userTranscript.isEmpty || !voice.assistantTranscript.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if !voice.userTranscript.isEmpty {
-                                Text("You: \(voice.userTranscript)").foregroundStyle(.secondary)
-                            }
-                            if !voice.assistantTranscript.isEmpty {
-                                Text(voice.assistantTranscript)
-                            }
-                        }
-                        .font(.callout)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                    }
+                    AgentVoiceControls(agentID: effectiveAgentId)
+                        .id(effectiveAgentId)
+                        .disabled((isPerChat || voice.backend == .custom) && effectiveAgentId.isEmpty && !voice.callActive)
 
                     pttToggle
-                    agentConfig
-                        .disabled(voice.state == .live || voice.state == .connecting)
+                    if grouped {
+                        Text("Change the linked agent in Inbox link.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        agentConfig.disabled(voice.callActive)
+                    }
                     Spacer()
                 }
                 .padding()
             }
-            .navigationTitle("Voice options")
+            .navigationTitle(isPerChat ? "Voice options" : "Talk")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") {
-                        if !ptt.isJoined && voice.conversationAgentID == nil { voice.stop() }
-                        isPresented = false
+                    if isPerChat {
+                        Button("Done") { isPresented = false }
                     }
                 }
             }
@@ -105,8 +75,7 @@ struct LiveVoiceView: View {
         .onAppear {
             if isPerChat {
                 let stored = voice.agentId(forChat: chatId!)
-                // Fall back to the agent whose name matches this chat's title.
-                agentId = stored.isEmpty ? (node.agent(forChatTitle: agentLabel)?.id ?? "") : stored
+                agentId = suggestedAgentID ?? stored
             } else {
                 agentId = voice.defaultAgentId
             }
@@ -147,6 +116,12 @@ struct LiveVoiceView: View {
 
     // MARK: - Agent selection
 
+    private func selectAgent(_ id: String) {
+        agentId = id
+        if let chatId { voice.setAgentId(id, forChat: chatId) }
+        else { voice.defaultAgentId = id }
+    }
+
     private var agentConfig: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
@@ -159,7 +134,7 @@ struct LiveVoiceView: View {
                     Menu {
                         ForEach(pickerAgents) { agent in
                             Button {
-                                agentId = agent.id
+                                selectAgent(agent.id)
                             } label: {
                                 Label(agent.name, systemImage: agent.id == agentId ? "checkmark" : "person.circle")
                             }
@@ -178,7 +153,7 @@ struct LiveVoiceView: View {
                 } else {
                     Text("Label a chat as an agent (chat list), or enter an id below.")
                         .font(.caption2).foregroundStyle(.tertiary)
-                    TextField("agent id (what your server expects)", text: $agentId)
+                    TextField("Agent ID", text: Binding(get: { agentId }, set: selectAgent))
                         .textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
@@ -196,12 +171,8 @@ struct LiveVoiceView: View {
                     }
                     .disabled(agentId.isEmpty)
                 }
-                Text("Voice service, model and connection settings are in Agent settings.")
+                Text("Change the voice service, model and connection in Settings.")
                     .font(.caption2).foregroundStyle(.tertiary)
-            }
-            .onChange(of: agentId) { _, new in
-                if let chatId { voice.setAgentId(new, forChat: chatId) }
-                else { voice.defaultAgentId = new }
             }
         }
     }

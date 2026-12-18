@@ -5,6 +5,7 @@
 //  Created by Marco Tammaro on 29/04/24.
 //
 
+import AgentCore
 import Foundation
 import TDLibKit
 #if os(watchOS)
@@ -126,6 +127,7 @@ final class TDLibManager {
             setTdlibParameters()
             break
         case .authorizationStateLoggingOut:
+            Task { @MainActor in ConversationInbox.shared.clearTelegramLinks() }
             if !isClosing { self.close() }
             break
         case .authorizationStateClosing:

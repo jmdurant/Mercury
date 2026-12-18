@@ -11,14 +11,6 @@ import SwiftUI
 extension ChatListViewModel {
     
     @MainActor
-    func updateChatRemovedFromList(_ update: UpdateChatRemovedFromList) {
-        let chatId = update.chatId
-        withAnimation {
-            self.chats.removeAll { c in c.id == chatId }
-        }
-    }
-    
-    @MainActor
     func updateUserStatus(_ update: UpdateUserStatus) {
         let userId = update.userId
         let status = update.status
@@ -44,9 +36,8 @@ extension ChatListViewModel {
         let sender: MessageSender = update.senderId
         let action: ChatAction = update.action
         
-        // If the chat does not belongs to the current folder, return
-        guard self.chats.contains(where: { $0.id == chatId })
-        else { return }
+        guard let row = chats.first(where: { $0.id == chatId }),
+              row.filterReason == nil, !row.isSecretChat else { return }
         
         Task.detached(priority: .medium) {
             do {
@@ -71,13 +62,13 @@ extension ChatListViewModel {
                 }
                 
                 // Otherwise, if available, use lastMessage as fallback
-                if messageStyle == nil, let lastMessage = chat.lastMessage?.description {
-                    messageStyle = .message(lastMessage)
+                if messageStyle == nil, let message = chat.lastMessage, !message.hidesPreview {
+                    messageStyle = .message(message.description)
                 }
                 
                 await MainActor.run { [messageStyle] in
-                    let index = self.chats.firstIndex { c in c.id == chatId }
-                    guard let index, index != -1 else { return }
+                    guard let index = self.chats.firstIndex(where: { $0.id == chatId }),
+                          self.chats[index].filterReason == nil, !self.chats[index].isSecretChat else { return }
                     
                     withAnimation {
                         self.chats[index].messageStyle = messageStyle
@@ -87,77 +78,6 @@ extension ChatListViewModel {
             } catch {
                 self.logger.log(error, level: .error)
             }
-        }
-    }
-    
-    func updateChatLastMessage(_ update: UpdateChatLastMessage) {
-        let chatId = update.chatId
-        let message = update.lastMessage
-        
-        guard let message else { return }
-        
-        Task.detached(priority: .medium) {
-            
-            do {
-                
-                guard let chat = try await TDLibManager.shared.client?.getChat(chatId: chatId)
-                else { return }
-                
-                // If the chat does not belongs to the current folder, return
-                guard chat.positions.contains(where: { self.folder.chatList == $0.list })
-                else { return }
-                
-                // Update message time
-                let date = Date(timeIntervalSince1970: TimeInterval(message.date))
-                
-                // Update message content
-                var desc = message.description
-                if chat.isGroup,
-                   let username = await message.senderId.username() {
-                    var attributedUsername = AttributedString(username + ": ")
-                    attributedUsername.foregroundColor = .white
-                    desc = attributedUsername + message.description
-                }
-                
-                await MainActor.run { [desc] in
-                    
-                    let index = self.chats.firstIndex { c in c.id == chatId }
-                    
-                    if let index, index != -1 {
-                        // Chat already shown, update content
-                        self.chats[index].messageStyle = .message(desc)
-                        self.chats[index].time = date.stringDescription
-                        
-                    } else {
-                        // Chat not shown, add to chat list
-                        let model = self.chatCellModelFrom(chat)
-                        self.chats.append(model)
-                    }
-                    
-                    if let position = chat.positions.first(where: { $0.list == self.folder.chatList }) {
-                        let positonUpdate = UpdateChatPosition(chatId: update.chatId, position: position)
-                        self.updateChatPosition(positonUpdate)
-                    }
-                }
-                
-            } catch {
-                self.logger.log(error, level: .error)
-            }
-            
-        }
-    }
-    
-    @MainActor
-    func updateChatTitle(_ update: UpdateChatTitle) {
-        let chatId = update.chatId
-        let title = update.title
-        
-        let index = self.chats.firstIndex { c in c.id == chatId }
-        guard let index, index != -1 else { return }
-        
-        withAnimation {
-            self.chats[index].title = title
-            self.chats[index].avatar.letters = String(title.prefix(1))
         }
     }
     
@@ -172,58 +92,6 @@ extension ChatListViewModel {
         withAnimation {
             self.chats[index].avatar.avatarImage = avatarImage
         }
-    }
-    
-    @MainActor
-    func updateChatPosition(_ update: UpdateChatPosition) {
-        let chatId = update.chatId
-        let position = update.position
-        
-        // If the chat does not belongs to the current folder, return
-        guard position.list == self.folder.chatList
-        else { return }
-        
-        let index = self.chats.firstIndex { c in c.id == chatId }
-        
-        if let index, index != -1 {
-            // Chat already shown, update position
-            withAnimation {
-                if position.order == 0 {
-                    self.chats.remove(at: index)
-                } else {
-                    self.chats[index].position = position.order.rawValue
-                    self.chats[index].isPinned = position.isPinned
-                    self.chats = self.chats.sorted(by: chatSortingLogic)
-                }
-            }
-            
-        } else {
-            // Chat not shown, insert and update position
-            Task.detached(priority: .medium) {
-                
-                guard let chat = try await TDLibManager.shared.client?.getChat(chatId: chatId)
-                else { return }
-                
-                let model = self.chatCellModelFrom(chat)
-                
-                await MainActor.run {
-                    
-                    let index = self.chats.firstIndex { c in c.id == chatId }
-                    if let index, index != -1 {
-                        self.chats[index] = model
-                        self.chats = self.chats.sorted(by: self.chatSortingLogic)
-                    } else {
-                        withAnimation {
-                            self.chats.append(model)
-                            self.chats = self.chats.sorted(by: self.chatSortingLogic)
-                        }
-                    }
-                }
-                
-            }
-
-        }
-        
     }
     
     @MainActor
@@ -262,10 +130,8 @@ extension ChatListViewModel {
                 guard let chat = try await TDLibManager.shared.client?.getChat(chatId: chatId)
                 else { return }
                 
-                let index = self.chats.firstIndex { c in c.id == chatId }
-                guard let index, index != -1 else { return }
-                
                 await MainActor.run {
+                    guard let index = self.chats.firstIndex(where: { $0.id == chatId }) else { return }
                     withAnimation {
                         if chat.unreadCount == 0 {
                             self.chats[index].unreadBadgeStyle = nil
