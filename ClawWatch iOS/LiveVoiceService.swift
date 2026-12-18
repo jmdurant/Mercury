@@ -77,7 +77,7 @@ final class LiveVoiceService: NSObject {
             case .gateway: return "Uses OpenClaw’s OpenAI voice settings. With no model set, an API key takes precedence over ChatGPT sign-in."
             case .subscription: return "Uses ChatGPT sign-in on the Gateway first. OpenClaw may fall back to a paid API key when sign-in is unavailable; account access is required."
             case .api: return "Uses an OpenAI Platform API key configured on the Gateway. API usage is billed separately."
-            case .local: return "Uses the rc-voice provider on the Gateway: a local Nemotron engine hears and speaks, and your OpenClaw agent answers. Phone calls on that engine take priority. Needs Talk read access, so the Gateway asks you to approve this device again."
+            case .local: return "Uses the rc-voice provider on the Gateway: a local Nemotron engine hears and speaks, and your OpenClaw agent answers. Phone calls on that engine take priority. Pairing with a setup code grants the Talk access it needs."
             }
         }
     }

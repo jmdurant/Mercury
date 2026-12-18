@@ -107,7 +107,7 @@ enum TalkModel: String, CaseIterable, Identifiable {
         case .gateway: return "Uses OpenClaw’s configured OpenAI voice defaults."
         case .subscription: return "Uses ChatGPT sign-in on the Gateway first, falling back to an API key if needed."
         case .api: return "Uses an OpenAI Platform API key configured on the Gateway."
-        case .local: return "Uses the rc-voice provider on the Gateway: a local Nemotron engine hears and speaks, and your OpenClaw agent answers. Needs Talk read access, so the Gateway asks you to approve this device again."
+        case .local: return "Uses the rc-voice provider on the Gateway: a local Nemotron engine hears and speaks, and your OpenClaw agent answers. Pairing with a setup code grants the Talk access it needs."
         }
     }
 }
