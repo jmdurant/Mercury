@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import AgentCore
 
 struct SettingsPage: View {
     
@@ -391,6 +392,10 @@ struct WatchAgentSettings: View {
                 Text("Live voice")
             } footer: {
                 Text("Voice settings sync with iPhone. OpenClaw Talk uses the Gateway connection; Custom uses your saved voice server. Keep the app open while connecting.")
+            }
+
+            Section("About") {
+                Text(AppBuildInfo.line()).font(.caption2).foregroundStyle(.secondary)
             }
 
             Section("Recent agent activity") {

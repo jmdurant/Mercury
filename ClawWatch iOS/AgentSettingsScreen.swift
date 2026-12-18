@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import AgentCore
 
 struct AgentSettingsScreen: View {
 
@@ -243,6 +244,10 @@ struct AgentSettingsScreen: View {
                     Button("Reset OpenClaw Setup", role: .destructive) { showResetConfirm = true }
                 } footer: {
                     Text("Clears the gateway URL, tokens, agents, voice config, and this device's identity. You'll reconfigure and re-approve.")
+                }
+
+                Section("About") {
+                    Text(AppBuildInfo.line()).font(.caption).foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Settings")
