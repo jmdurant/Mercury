@@ -14,6 +14,21 @@ import Crypto
 #endif
 
 public enum OpenClawSetupCode {
+    /// A combined phone-and-watch code also carries a second single-use
+    /// bootstrap token for the watch, which has no camera.
+    public static func watchBootstrapToken(_ raw: String) -> String? {
+        guard decode(raw) != nil else { return nil }
+        var b64 = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let data = Data(base64Encoded: b64),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let token = obj["watchBootstrapToken"] as? String,
+              !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return token
+    }
+
+
     /// Decode a base64url setup code into its `{url, bootstrapToken}` parts.
     public static func decode(_ raw: String) -> (url: String, bootstrapToken: String)? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)

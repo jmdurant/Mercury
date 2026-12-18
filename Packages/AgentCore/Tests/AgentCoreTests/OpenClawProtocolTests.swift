@@ -104,4 +104,15 @@ final class OpenClawProtocolTests: XCTestCase {
         XCTAssertEqual(payload, "v3|dev|openclaw-ios|node|node||1|T|n|ios|iphone")
         XCTAssertEqual(OpenClawSigning.normalizedMetadata("Ünï iPad"), "Ünï ipad")
     }
+
+    func testWatchBootstrapTokenFromCombinedSetupCode() throws {
+        func code(_ obj: [String: String]) throws -> String {
+            OpenClawSigning.base64url(try JSONSerialization.data(withJSONObject: obj))
+        }
+        let combined = try code(["url": "wss://gateway.test", "bootstrapToken": "phone", "watchBootstrapToken": "watch"])
+        XCTAssertEqual(OpenClawSetupCode.decode(combined)?.bootstrapToken, "phone")
+        XCTAssertEqual(OpenClawSetupCode.watchBootstrapToken(combined), "watch")
+        XCTAssertNil(OpenClawSetupCode.watchBootstrapToken(try code(["url": "wss://gateway.test", "bootstrapToken": "phone"])))
+        XCTAssertNil(OpenClawSetupCode.watchBootstrapToken(try code(["url": "http://bad", "bootstrapToken": "p", "watchBootstrapToken": "w"])))
+    }
 }

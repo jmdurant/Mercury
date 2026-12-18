@@ -235,7 +235,7 @@ struct AgentSettingsScreen: View {
                         Text(watchPairStatus).font(.caption).foregroundStyle(.secondary)
                     }
                 } footer: {
-                    Text("The watch has no camera — scan a second setup code here and the phone sends it to the watch, which pairs on its own. Approve the watch separately on the gateway.")
+                    Text("The watch has no camera — scan a second setup code here and the phone sends it to the watch, which pairs on its own. A combined phone-and-watch code pairs both in one scan from Gateway setup.")
                 }
 
                 // MARK: Reset
@@ -265,7 +265,7 @@ struct AgentSettingsScreen: View {
                         if let (url, bt) = OpenClawNodeService.decodeSetupCode(code), OpenClawNodeService.validGateway(url), !bt.isEmpty {
                             let sent = WatchBridge.shared.sendPairingToWatch(url: url, bootstrapToken: bt)
                             watchPairStatus = sent
-                                ? "Sent to watch — open AgentOnDemand on the watch, then approve it on the gateway."
+                                ? "Sent to watch — open AgentOnDemand on the watch to finish pairing."
                                 : "Couldn't reach the watch app. Make sure it's installed."
                         } else {
                             watchPairStatus = "That QR isn't an OpenClaw setup code."

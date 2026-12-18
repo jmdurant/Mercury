@@ -291,7 +291,15 @@ final class OpenClawNodeService: NSObject {
     @discardableResult
     func applySetupCode(_ raw: String) -> Bool {
         guard let (url, bt) = Self.decodeSetupCode(raw) else { return false }
-        return applyPairing(url: url, bootstrapToken: bt)
+        guard applyPairing(url: url, bootstrapToken: bt) else { return false }
+        #if os(iOS)
+        // A combined code pairs the watch too: hand its own token to the watch app.
+        if let watchToken = OpenClawSetupCode.watchBootstrapToken(raw) {
+            let sent = WatchBridge.shared.sendPairingToWatch(url: url, bootstrapToken: watchToken)
+            logger.log(sent ? "Sent the watch its setup code" : "Setup code had a watch token but the watch app is not reachable")
+        }
+        #endif
+        return true
     }
 
     func resumeIfEnabled() {
