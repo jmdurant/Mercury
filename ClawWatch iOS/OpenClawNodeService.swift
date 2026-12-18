@@ -306,15 +306,12 @@ final class OpenClawNodeService: NSObject {
         set { UserDefaults.standard.set(newValue, forKey: "ocAutoConnect") }
     }
 
-    // On iPhone the node connection identifies as the official iOS client, so
-    // a setup code's bootstrap also hands off the operator grant Talk and chat
-    // use. OpenClaw only does that handoff for openclaw-ios with an iPhone,
-    // iPad or iOS device family; a node-host client gets the node token alone.
-    #if os(watchOS)
-    private let clientId = "node-host"
-    #else
+    // The node connection identifies as the official iOS client, so a setup
+    // code's bootstrap also hands off the operator grant Talk and chat use.
+    // OpenClaw only does that handoff for openclaw-ios with an iOS-family
+    // platform and device family; a node-host client gets the node token alone,
+    // and there is no watch handoff, so the standalone watch presents as iOS too.
     private let clientId = "openclaw-ios"
-    #endif
     private let operatorClientId = "openclaw-ios"   // official iOS client id
     private let protocolVersion = 4
     #if os(iOS)
@@ -403,12 +400,16 @@ final class OpenClawNodeService: NSObject {
     private let locationManager = CLLocationManager()
 
     #if os(watchOS)
-    private let platformName = "watchos"
-    private let deviceFamilyName = "watch"
+    // Gateway identity (see clientId). The watch reports watchOS to agents
+    // through localPlatform.
+    private let platformName = "ios"
+    private let deviceFamilyName = "ios"
+    private let localPlatform = "watchos"
     private let defaultDisplayName = "AgentOnDemand Watch"
     #else
     private let platformName = "ios"
     private let deviceFamilyName = "iPhone"
+    private let localPlatform = "ios"
     private let defaultDisplayName = "AgentOnDemand iPhone"
     #endif
 
@@ -1101,7 +1102,7 @@ final class OpenClawNodeService: NSObject {
             AgentAlertService.raise(text, critical: params["critical"] as? Bool ?? false)
             return ["ok": true]
         case "device.info":
-            return ["platform": platformName, "app": "AgentOnDemand", "session": AutoResponderStore.sessionId]
+            return ["platform": localPlatform, "app": "AgentOnDemand", "session": AutoResponderStore.sessionId]
         default:
             #if os(iOS)
             // watch-exclusive sensors: relay to the watch over WatchConnectivity
