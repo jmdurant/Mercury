@@ -84,6 +84,10 @@ final class LiveVoiceService: NSObject {
 
     static let shared = LiveVoiceService()
 
+    #if os(watchOS)
+    // A Shortcut can open the controls, but cannot report a physical release.
+    var showPushToTalk = false
+    #endif
     var state: State = .idle
     var lastError: String?
     var notice: String?
@@ -372,9 +376,68 @@ final class LiveVoiceService: NSObject {
     /// Starts a live session. Pass an agent id to talk to a specific agent
     /// (e.g. from an assistant chat); omit it to use the default agent.
     func start(agentId: String? = nil) {
-        guard state == .idle || state == .error else { return }
+        startCall(agentID: agentId?.isEmpty == false ? agentId! : defaultAgentId, inConversation: false, holding: false)
+    }
+
+    private(set) var conversationAgentID: String?
+    private(set) var inputMode: ConversationInput = .handsFree
+    private var releaseTimeout: DispatchWorkItem?
+    var callActive: Bool { state == .connecting || state == .live }
+
+    func beginConversation(agentID: String, holding: Bool) {
+        if callActive {
+            guard conversationAgentID == agentID, inputMode == .released else { return }
+            setInput(holding ? .held : .handsFree)
+        } else {
+            startCall(agentID: agentID, inConversation: true, holding: holding)
+        }
+    }
+
+    func releaseHold() {
+        guard inputMode == .held else { return }
+        // A late permission or connection callback must never start recording.
+        if state == .connecting { stop() }
+        else if state == .live { setInput(.released) }
+    }
+
+    func toggleMute() {
+        guard !inputMode.pushToTalk else { return }
+        setInput(inputMode == .muted ? .handsFree : .muted)
+    }
+
+    private func setInput(_ mode: ConversationInput) {
+        guard state == .live, !usesPTTAudioSession, inputMode != mode else { return }
+        releaseTimeout?.cancel()
+        releaseTimeout = nil
+        inputMode = mode
+        lastActivityAt = Date()
+        if mode.captures {
+            do { try startCapture() }
+            catch { fail("Could not resume microphone. Try Talk again.") }
+        } else {
+            detachMicrophone()
+            // Leave playback and the same relay running for the agent's answer.
+            if let relay { relay.finishInputTurn() }
+            else { ws?.sendData(ConversationInput.silence(sampleRate: 16000)) }
+            if mode == .released && state == .live { expireReleasedCall() }
+        }
+    }
+
+    private func expireReleasedCall() {
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.state == .live, self.inputMode == .released else { return }
+            if self.isSpeaking { self.expireReleasedCall() } else { self.stop() }
+        }
+        releaseTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120, execute: timeout)
+    }
+
+    private func startCall(agentID: String, inConversation: Bool, holding: Bool) {
+        guard !callActive else { return }
         stop()
-        self.activeAgentId = (agentId?.isEmpty == false ? agentId! : defaultAgentId)
+        conversationAgentID = inConversation ? agentID : nil
+        inputMode = holding ? .held : .handsFree
+        activeAgentId = agentID
         prepareVoiceSession()
         usesPTTAudioSession = false
         state = .connecting
@@ -408,6 +471,10 @@ final class LiveVoiceService: NSObject {
     }
 
     private func tearDown(finalState: State) {
+        releaseTimeout?.cancel()
+        releaseTimeout = nil
+        inputMode = .handsFree
+        if finalState == .idle { conversationAgentID = nil }
         state = finalState
         socketTimeout?.cancel(); socketTimeout = nil
         stopCapture()
@@ -422,12 +489,16 @@ final class LiveVoiceService: NSObject {
         #endif
     }
 
-    private func stopCapture() {
+    private func detachMicrophone() {
         captureGeneration = UUID()
         if hasCaptureTap {
             engine.inputNode.removeTap(onBus: 0)
             hasCaptureTap = false
         }
+    }
+
+    private func stopCapture() {
+        detachMicrophone()
         engine.stop()
         playerNode.stop()
         resetPlayback()
@@ -442,7 +513,8 @@ final class LiveVoiceService: NSObject {
     #if os(iOS)
     /// Open the socket for a PTT channel bound to an agent (no audio yet).
     func pttConnect(agentId: String?) {
-        guard ws == nil, relay == nil else { return }
+        guard ws == nil, relay == nil, !callActive else { return }
+        conversationAgentID = nil
         self.activeAgentId = (agentId?.isEmpty == false ? agentId! : defaultAgentId)
         prepareVoiceSession()
         usesPTTAudioSession = true
@@ -503,7 +575,8 @@ final class LiveVoiceService: NSObject {
         let gatewayIdentity = node.voiceGatewayIdentity
         let selectedModel = talkModel
         let connection = OpenClawTalkRelay(agentId: activeAgentId, model: selectedModel.modelID,
-                                           provider: selectedModel.provider) { nonce in
+                                           provider: selectedModel.provider,
+                                           inConversation: conversationAgentID != nil) { nonce in
             guard let credential else { return nil }
             return node.voiceConnectParameters(nonce: nonce, credential: credential.value, authField: credential.field,
                                                scopes: selectedModel.scopes)
@@ -588,13 +661,13 @@ final class LiveVoiceService: NSObject {
     }
 
     private func startCapture() throws {
-        guard !engine.isRunning else { return }
+        guard !hasCaptureTap, inputMode.captures else { return }
         let input = engine.inputNode
         // Echo cancellation (+ noise suppression / AGC): keeps the agent's
         // own voice out of the mic so barge-in triggers on the user, not the
         // speaker. Must be set before the engine starts. Full-duplex — no
         // need for the server's CW_BARGE_IN=0 half-duplex fallback.
-        try? input.setVoiceProcessingEnabled(true)
+        if !engine.isRunning { try? input.setVoiceProcessingEnabled(true) }
 
         if playerNode.engine == nil {
             engine.attach(playerNode)
@@ -611,7 +684,6 @@ final class LiveVoiceService: NSObject {
             throw NSError(domain: "ClawWatchVoice", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "The microphone audio format is unavailable."])
         }
-        if hasCaptureTap { input.removeTap(onBus: 0); hasCaptureTap = false }
         captureGeneration = UUID()
         let generation = captureGeneration
         try input.__installTap(
@@ -623,6 +695,7 @@ final class LiveVoiceService: NSObject {
             self?.sendCaptured(buffer, converter: converter, format: targetFormat, generation: generation)
         }
         hasCaptureTap = true
+        guard !engine.isRunning else { return }
         engine.prepare()
         try engine.start()
         try playerNode.playAudio()
@@ -635,7 +708,7 @@ final class LiveVoiceService: NSObject {
               let data = pcmData(from: converted) else { return }
         // State and the silence clock are shared with socket callbacks on main.
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.state == .live, self.captureGeneration == generation else { return }
+            guard let self, self.state == .live, self.inputMode.captures, self.captureGeneration == generation else { return }
             if self.autoStopOnSilence {
                 if isSpeaking {
                     self.lastActivityAt = Date()

@@ -1,27 +1,54 @@
 # AgentOnDemand
 
-**An OpenClaw client for standalone Apple Watch, iPhone and Android, with optional Telegram messaging.**
+**An OpenClaw client for iPhone, Android phones, standalone Apple Watch and Wear OS, with optional Telegram messaging.**
 
-AgentOnDemand (formerly ClawWatch) grew out of [Mercury](https://github.com/mercurytelegram/Mercury), a standalone Telegram client for Apple Watch. Each device can connect directly to an OpenClaw gateway for text chat, voice and device tools. The Watch can run independently of the iPhone.
+AgentOnDemand (formerly ClawWatch) grew out of [Mercury](https://github.com/mercurytelegram/Mercury), a standalone Telegram client for Apple Watch. Each device can connect directly to an OpenClaw gateway for text chat, voice and device tools. Both watch apps can run independently of a phone.
 
 ## First connection
 
 1. Start a gateway reachable from the device. Prefer `wss://`, which is required for remote access. On trusted private Wi-Fi you can use `ws://` with [limited pairing permissions](https://docs.openclaw.ai/cli/qr). A gateway bound only to loopback needs a reachable proxy or tunnel before another device can connect.
 2. Generate a fresh [mobile setup code](https://docs.openclaw.ai/cli/qr) for each device. Keep it private.
-   - **Standalone Watch** — Open **Gateway setup** and enter the output of `openclaw qr --setup-code-only`. Alternatively, choose **Find on Wi-Fi** or enter the address and gateway token. Review the addresses and use **Save and connect** for manual setup. You can leave the local address empty for a tunnel.
+   - **Standalone Apple Watch** — Open **Gateway setup** and enter the output of `openclaw qr --setup-code-only`. Alternatively, choose **Find on Wi-Fi** or enter the address and gateway token. Review the addresses and use **Save and connect** for manual setup. You can leave the local address empty for a tunnel.
    - **iPhone** — Run `openclaw qr` on the gateway and tap **Scan gateway QR**. Code entry, Wi-Fi discovery and manual setup are available on the same screen.
    - **Watch with an iPhone** — On the iPhone, open the gear and choose **Scan gateway QR for Watch**. Scan a second, fresh gateway code and open the Watch app promptly. The phone queues the code over WatchConnectivity. The Watch pairs directly under its own identity.
-   - **Android** — Open **Node** and scan the gateway QR or paste a setup code. You can also use local discovery or manual connection.
+   - **Wear OS** — Choose **Gateway setup** on the watch and enter the output of `openclaw qr --setup-code-only`. You can also use **Find on Wi-Fi** or enter a URL and gateway token. Pair the watch separately from your phone.
+   - **Android phone** — Open **OpenClaw** and scan the gateway QR or paste a setup code. You can also use local discovery or manual connection.
 3. If approval is pending, review `openclaw devices list` on the gateway. Verify the device and requested access, then run `openclaw devices approve <requestId>` with the full ID. If commands need separate approval, check `openclaw nodes pending` and use `openclaw nodes approve <nodeRequestId>` for the matching command request. [Device approvals](https://docs.openclaw.ai/cli/devices) and [node approvals](https://docs.openclaw.ai/cli/nodes) have distinct IDs.
-4. Choose an agent under **Message an agent** for direct text chat, or open **Talk to agent** (Android **Voice**). The gateway must authorize the relevant operator scopes. If the code only grants node access, pair with a fresh code that includes operator access or enter a gateway token in **Gateway setup**.
+4. Open **Agents** and choose who you want to talk to. On Apple Watch, use **Chat** for text and the waveform button to return to voice. The gateway must authorize the relevant operator scopes. If the code only grants node access, pair with a fresh code that includes operator access or enter a gateway token in **Gateway setup**.
 
 ### Text and voice sessions
 
-Direct text uses [OpenClaw WebChat](https://docs.openclaw.ai/web/webchat) over an operator socket. It loads up to 60 recent messages through `chat.history`, submits text with `chat.send` and displays streaming replies. Each named agent uses a stable `agent:<id>:agentondemand-chat` session across devices. Text history stays on the gateway, separate from voice and Telegram. Reconnecting reloads history without resending an interrupted message.
+- **Message** sends text to the selected agent. On Apple Watch, **Chat** opens the text conversation.
+- **Talk** starts a hands-free call. Use **Mute** to pause microphone input, **Unmute** to resume and **End** to hang up.
+- **Hold to talk** sends live voice to that agent only while pressed. Keep holding until the mic is ready. Releasing during connection cancels the attempt. Releasing after you speak leaves playback available for the reply. Press again for another turn, switch to **Talk** for hands-free or tap **End**. An idle hold session closes after two minutes.
+- **Telegram** text and voice notes go to the Telegram chat. In linked chats, the agent controls send live audio to the selected voice service. They do not forward Telegram messages or recordings. The Watch **Push-to-Talk** shortcut opens the controls without starting a call. On iPhone, system Push-to-Talk remains available under voice options.
+
+Direct text uses [OpenClaw WebChat](https://docs.openclaw.ai/web/webchat) over an operator socket. It loads up to 60 recent messages through `chat.history`, submits text with `chat.send` and displays streaming replies. Each named agent uses a stable `agent:<id>:agentondemand-chat` session across devices. In-conversation OpenClaw Talk uses the same session key. The gateway and provider control transcript persistence and how much history is available. Telegram and custom voice servers manage their own histories. Reconnecting reloads history without resending an interrupted message.
+
+### OpenClaw chat privacy
+
+Direct conversations in this app use saved gateway history. **Saved chat** (the info button on Apple Watch) explains how to start a separate [OpenClaw Incognito thread](https://docs.openclaw.ai/sessions#incognito-sessions). On a secure gateway, **Open Control UI** opens the HTTPS origin in the system browser where available. The app strips the gateway path and query and sends no credentials, chat history or draft. For a custom dashboard path, a local WebSocket address or a watch without a browser, open your usual Control UI separately.
+
+Choose **New thread → Incognito** in the Control UI before typing. An Incognito conversation stays in that interface. Its gateway history expires after 24 hours or a gateway restart, whichever comes first. Providers, tools and diagnostic logs may retain data. Existing conversations, Telegram messages and live voice sessions keep their usual retention.
 
 ### Optional Telegram sign-in
 
-Open **Telegram** on the phone or **Connect Telegram** on the Watch. Use a phone number, or on Apple devices scan the displayed Telegram QR using an existing Telegram session on another device. On the Watch, phone number entry is under **Info**. The [Telegram login QR](https://core.telegram.org/api/qr-login) is separate from the gateway setup QR.
+Open **Telegram** on a phone or Wear OS, or **Connect Telegram** on Apple Watch. Use a phone number, or on Apple devices scan the displayed Telegram QR using an existing Telegram session on another device. On Apple Watch, phone number entry is under **Info**. The [Telegram login QR](https://core.telegram.org/api/qr-login) is separate from the gateway setup QR.
+
+### Telegram privacy on each device
+
+[Secret Chats](https://telegram.org/faq#q-how-are-secret-chats-different) are separate, device-specific, end-to-end encrypted conversations. They do not convert an existing cloud chat or sync to your other devices. Wait for key exchange to finish before sending. The lock marks the Secret Chat.
+
+| Device | Start a Secret Chat | Change a timer | Send a one-time attachment in an eligible ordinary one-to-one chat |
+| --- | --- | --- | --- |
+| iPhone | Open a contact’s chat and choose the timer menu → New Secret Chat | Timer menu → Disappearing messages | In the timer menu enable **Send next photo or voice note once**. Select a photo or record a Telegram voice note. |
+| Apple Watch | From the chat list choose New → Secret Chat and select a contact | Timer button in the chat | In the voice recorder select the circled **1**, then send. |
+| Android phone | Chat settings → New Secret Chat → Start Secret Chat | Chat settings → Disappearing messages | Choose **View once** in the photo preview or **Send once** while recording. |
+| Wear OS | Chat settings → New Secret Chat → Start Secret Chat | Chat settings → Disappearing messages | Choose **Send once** while recording a voice note. |
+
+[Telegram cloud auto-delete](https://telegram.org/blog/autodelete-inv2) applies to new messages from the time they are sent. The choices are Off, 1 day, 1 week and 1 month. Secret Chats also offer 5, 10 or 30 seconds, 1 minute and 1 hour after reading. The app displays the confirmed timer and reports rejected changes. Some chats require administrator privileges.
+
+Secret Chats exclude agent commands, automatic replies, live agent routing and autoplay. Secret Chat previews are hidden in chat lists and recognized Telegram notifications. The app skips automation on messages marked as self-destructing or counting down to automatic deletion. [One-time media](https://core.telegram.org/tdlib/docs/classtd_1_1td__api_1_1message_self_destruct_type_immediately.html) uses Telegram’s native send flag. Incoming protected media shows a placeholder because the ordinary photo viewer and player support caching and replay. Use a compatible Telegram client to open one-time cloud media.
 
 > This is a personal fork under DoctorDuRant LLC. For the original standalone watch client, see the [upstream Mercury project](https://github.com/mercurytelegram/Mercury). Credits to the original authors are at the bottom.
 
@@ -81,11 +108,20 @@ iOS-specific capabilities:
 
 ---
 
-## Messaging
+### Android phone and Wear OS
+
+On a phone, open a Telegram conversation to type, select **Photo** to preview a picture before sending, or use **Record** to make an Opus voice note. Under **Chat settings**, turn on **Autoplay new voice notes** for individual chats or select an OpenClaw agent and **Save voice link**. You can also enter its ID or revert to matching by name. The link routes live voice only. **Mark as agent** separately authorizes Telegram commands.
+
+On Wear OS, select an agent for **Talk**, **Hold to talk** or **Chat**. The watch keeps its own gateway credentials and Telegram session. Its Telegram view supports text, voice notes and incoming photos. Use **Chat settings** to select a voice agent, enable autoplay or authorize commands on the watch.
+
+Android uses a [microphone foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone) for an active voice session. End the session in the app or from the ongoing notification. The phone widget and **OpenClaw voice** Quick Settings tile open the controls and leave the microphone off until you start talking.
+
+Allow notifications for Telegram message alerts, **Reply** and **Mark read**. These rely on the connected TDLib session. There is no push service to wake a stopped Android process.
+
+## Apple messaging features
 
 Real-time text; voice notes (waveform + OGG Opus); photos with captions (send on iPhone); inline video/GIF/video-note playback; stickers (WebP + Lottie); reactions; replies; system-share of messages/media/locations; message info; delete for self/everyone; tappable URLs, Apple Music links, phone numbers, and addresses (open in Maps).
 
-- **Disappearing messages** — per-chat auto-delete timer (Off / 1 Day / 1 Week / 1 Month), on both watch and iPhone.
 - **Walkie-talkie (push-to-talk)** — hold to record a voice note, release to send; designated chats auto-play incoming voice notes. On the watch, **Lift to Speak** uses the wrist gesture (raise to record, lower to send) and holds the connection with an extended runtime session.
 - **Secret chats** (end-to-end encrypted), **location sharing**, **contacts / new chats**, **chat folders**, pin/mute, read receipts, unread badges, **global + in-chat search**.
 - **Siri & Shortcuts**, **watch-face complications**, **notifications** with smart link actions, **double-tap** gesture, account/session management, block/report, background sync, haptics.
@@ -94,11 +130,13 @@ Real-time text; voice notes (waveform + OGG Opus); photos with captions (send on
 
 ## The AI agent channel
 
-For the optional Telegram integration, mark a chat as an assistant chat using the brain icon. Direct OpenClaw connections work without designating a Telegram chat.
+For the optional Telegram integration, mark a chat as an assistant chat using the brain icon on Apple devices or **Chat settings → Mark as agent** on Android phones or Wear OS. Direct OpenClaw connections work without designating a Telegram chat.
 
 ### 1. Telegram `#`-commands
 
-Works anywhere with internet, no gateway needed. Natural-language queries ("what's your heart rate?") also work. Silent `#`-commands suppress the notification and reply in place.
+Telegram commands work without a gateway. On Android, **Settings → Telegram → Answer natural questions** recognizes specific read-only questions such as “How many steps today?” in designated chats. This option is off by default and a configured command token takes precedence. Use `#help` to see the commands on your device.
+
+The full Apple command set includes the following.
 
 **Read / status:** `#status` `#json` `#capabilities` `#session` `#health` `#heart` `#steps` `#rings` `#o2` `#sleep` `#workout` `#calendar` `#weather` `#music` `#battery` `#focus` `#noise` `#temp` `#vo2` `#speed` `#distance` `#respiratory` `#reminder` `#altitude`
 
@@ -106,7 +144,12 @@ Works anywhere with internet, no gateway needed. Natural-language queries ("what
 - `#capabilities` — what this device can sense/do right now, plus the command list
 - `#session` — the device's stable session id
 
-**Act (actuators):** `#navigate <place>` · `#directions <place>` · `#play <song>` (opens Apple Music) · `#remind <text>` (iOS) · `#call <name>` · `#open <url>`
+**App actions from designated assistant chats** use the same per-action modes as the paired OpenClaw gateway. The default is **Allow automatically**. Only mark chats you trust as agents. In a group, the designation applies to the whole chat. Category permissions and any configured Telegram command token still apply.
+
+- iPhone, Android and standalone Apple Watch support `#open <url>`, `#navigate <place>` and `#directions <place>`.
+- iPhone and Watch also support `#play <song>` and `#call <name>`. A call requires one matching Telegram contact. To check the name and username or ID before each call, set **Call Telegram contact** to **Ask every time**.
+- iPhone and Android support `#remind <text>`. On Android, use `#reminders` to read the next pending item. Telegram cannot request a Shortcut or launch a selected Android app.
+- The existing notification commands keep their previous behavior.
 
 **Interrupt:** `#alert <text>` — a critical notification that bypasses silent/Focus · `#notify <text>` — time-sensitive
 
@@ -116,15 +159,47 @@ Works anywhere with internet, no gateway needed. Natural-language queries ("what
 
 The phone (and the watch) register as first-class **OpenClaw nodes**, so the agent queries the device directly as JSON — no chat round-trip. Implemented to OpenClaw's real node protocol: a persistent Curve25519/Ed25519 device identity, a v3-signed connect over the gateway WebSocket, and `node.invoke` handling.
 
-Node commands: `battery.get` `location.get` `health.snapshot` `device.info` `heart.get` `steps.get` `sleep.get` `workout.get` `calendar.get` `weather.get` `system.notify` — plus **watch-only sensors relayed from the phone over WatchConnectivity**: `watch.heart` `watch.temp` `watch.o2` `watch.rings` `watch.health`.
+The devices connect to OpenClaw as nodes. They do not host an MCP server. The gateway sends a `node.invoke.request` event. The device checks the requested command, rate limit and required consent, then responds with `node.invoke.result`. The `device.info` result includes platform, app and session ID. Android also includes the device model. Basic device info and battery need no category toggle. Location, health and calendar commands check the corresponding permissions.
+
+iPhone and Android node commands include `battery.get` `location.get` `health.snapshot` `device.info` `heart.get` `steps.get` `sleep.get` `workout.get` `calendar.get` `weather.get` `system.notify`. Apple devices also support **watch-only sensors relayed over WatchConnectivity** such as `watch.heart` `watch.temp` `watch.o2` `watch.rings` `watch.health`.
+
+Android reads health data from Health Connect where available. **Review health access** includes workouts. `workout.get` reports the most recent exercise session in the past seven days. Android reminders live in **Settings → App actions → Local reminders**. They have no scheduled alarm or calendar sync.
+
+Android `weather.get` and `#weather` require Location permission and **Allow weather forecasts**, which starts off. Requests send coordinates rounded to 0.1° to [MET Norway](https://api.met.no/doc/TermsOfService) and expose your network IP to that provider. Forecast summaries use MET Norway data under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 Gateway addresses sync through iCloud as defaults for a new Apple device. A device with a saved route keeps its own addresses and reconnect preference. Direct pairing grants and device identities stay local. Saved gateway credentials are tied to the selected addresses. Review both addresses before saving because changing either clears the credential fields. Disconnect disables automatic reconnection on that device.
+
+#### Request an app action through OpenClaw
+
+Each device advertises its supported commands. Add the ones you want to the gateway’s `gateway.nodes.allowCommands` list and make sure the agent can invoke them. **Actions** must be enabled on the target device. Choose a mode for each action in **Agent settings → App actions** on iPhone or Watch, or **Settings → App actions** on Android. Settings stay on that device.
+
+- **Allow automatically** (default) runs a permitted request as soon as the app receives it. The app skips its confirmation screen. OS permission prompts and background limits still apply.
+- **Ask every time** shows the source and requested action. Keep the app open and the watch awake, then choose **Allow once** or **Decline**. Only one prompt can wait at a time. It expires after at most 25 seconds. Leaving the app cancels the prompt, as does disconnecting the requesting gateway.
+- **Disabled** blocks the action for both OpenClaw and designated Telegram chats.
+
+If you used the earlier gateway action switches, previously enabled actions retain **Ask every time** and disabled actions stay **Disabled**.
+
+| Command | Example parameters | Devices | Additional requirements |
+| --- | --- | --- | --- |
+| `url.open` | `{"url":"https://example.org/"}` | All platforms | HTTP or HTTPS only, without embedded credentials |
+| `maps.navigate` | `{"destination":"Union Station"}` | All platforms | Location category enabled |
+| `reminders.add` | `{"title":"Pack headphones"}` | iPhone and Android | Calendar category enabled, plus Reminders access on iPhone |
+| `app.launch` | `{"package":"com.example.app"}` | Android | Choose one allowed app in App actions. Only its launcher opens, without arguments |
+| `shortcuts.run` | `{"name":"Desk lamp"}` | iPhone | Save the exact name of one trusted Shortcut under App actions |
+
+To try a request from the [OpenClaw CLI](https://docs.openclaw.ai/cli/nodes), substitute the paired device’s ID and enable directions on that device.
+
+```sh
+openclaw nodes invoke --node "<node-id>" --command maps.navigate --params '{"destination":"Union Station"}'
+```
+
+Directions use [Apple Maps](https://developer.apple.com/documentation/mapkit/unified-map-urls) or [Google Maps](https://developers.google.com/maps/documentation/urls/get-started). The [Shortcuts handoff](https://support.apple.com/guide/shortcuts/run-a-shortcut-from-a-url-apd624386f42/ios) passes the saved name without input. A successful handoff reports that the app requested the action. Standalone Apple Watch delegates [supported links to watchOS](https://developer.apple.com/documentation/xcode/allowing-apps-and-websites-to-link-to-your-content). [WatchKit](https://developer.apple.com/documentation/watchkit/wkapplication/opensystemurl%28_%3A%29) does not report whether a link opened. iPhone saves reminders in the default Reminders list.
 
 ### 3. Live voice
 
 Choose **OpenClaw Talk** (default) or **Custom voice server** in Agent settings on iPhone, the Live Voice screen, or Live voice settings on Watch. Settings sync through iCloud; changing the service does not erase the custom server configuration.
 
-OpenClaw Talk streams 24 kHz PCM16 audio through the Gateway WebSocket. OpenClaw owns GPT-Live conversation, interruptions, agent delegation, and saved transcripts. The app provides microphone capture, echo cancellation, playback acknowledgements, and live captions. No separate voice server, voice hostname, or OpenAI credential on the device is needed. Selected agents use a stable `agent:<id>:clawwatch-voice` session, separate from Telegram history; with no selection the Gateway chooses its default session.
+OpenClaw Talk streams 24 kHz PCM16 audio through the Gateway WebSocket. OpenClaw owns GPT-Live conversation, interruptions, agent delegation, and saved transcripts. The app provides microphone capture, echo cancellation, playback acknowledgements, and live captions. No separate voice server, voice hostname, or OpenAI credential on the device is needed. Standalone calls outside agent conversations keep the existing `agent:<id>:clawwatch-voice` history. The gateway picks the default session when no agent is selected.
 
 The conversation model can follow the Gateway settings, explicitly use **GPT-Live · ChatGPT first** (`gpt-live-1-codex`), or use **GPT-Live · API** (`gpt-live-1`). The ChatGPT route can fall back to paid API authentication when OAuth is unavailable. Gateway defaults prefer an available configured Platform credential over ChatGPT sign-in. Account/model access remains subject to the Gateway's provider configuration.
 
@@ -296,6 +371,17 @@ xcodebuild -project Mercury.xcodeproj -scheme "ClawWatch iOS" \
 
 Xcode GUI builds to a paired 64-bit watch don't hit this. Note also that the **Critical Alerts** entitlement is removed by default — it needs per-account approval from Apple; re-add `com.apple.developer.usernotifications.critical-alerts` once granted.
 
+#### Android builds
+
+Build the phone and [standalone Wear OS](https://developer.android.com/training/wearables/apps/standalone-apps) packages in sequence. They share a Gradle project and application ID. The debug APKs are written to `build/android/` and `build/android-wear/` respectively.
+
+```bash
+bash Scripts/build-android.sh
+AOD_WEAR=1 bash Scripts/build-android.sh
+```
+
+The pinned Swift 6.4.1 Android toolchain uses SwiftPM’s native build engine for compatibility with SkipAndroidBridge. See [Testing gateway setup](#testing-gateway-setup) for emulator checks.
+
 ### 4. TestFlight archives
 
 The App Store Connect listing is **AgentOnDemand AI**; the device display name is **AgentOnDemand**. Archive the **ClawWatch iOS** scheme with `EXCLUDED_ARCHS=armv7k`. Before exporting with the `app-store-connect` method, prepare the archive:
@@ -312,14 +398,19 @@ TDLib's packaged Watch framework declares watchOS 4 even when Xcode links its ar
 
 Run `python3 Tests/AgentRegression/run.py` on macOS with Xcode installed. It runs AgentCore tests and the pairing, Watch, transport and voice regression checks.
 
-Build an Android debug APK with `bash Scripts/build-android.sh`. The pinned Swift 6.4.1 Android toolchain uses SwiftPM’s native build engine for compatibility with SkipAndroidBridge.
-
-On a fresh, disposable emulator with the debug APK installed, run the navigation check and then the pairing test. Replace `emulator-5554` with the emulator serial from `adb devices`. The navigation check expects Health Connect access to be denied. The pairing test needs Python `websockets` 13 or newer. It uses a loopback fixture, leaves the emulator paired to that fixture, and checks that a cold launch restores chat history without sending a second message.
+Install the corresponding [Android debug APK](#android-builds) on each fresh disposable emulator. Replace the sample serials with values from `adb devices`. Leave Health Connect access denied for the phone navigation test. For `--voice`, allow microphone and notification access and keep the emulator awake with silent audio input.
 
 ```bash
 python3 Scripts/test-android-navigation.py --serial emulator-5554
-python3 Scripts/test-android-navigation.py --serial emulator-5554 --gateway
+python3 Scripts/test-android-navigation.py --serial emulator-5554 --gateway --voice --actions
+python3 Scripts/test-android-navigation.py --serial emulator-5556 --gateway --voice --wear
 ```
+
+Pairing tests need Python `websockets` 13 or newer. They leave the emulator paired to a loopback fixture and verify that a cold launch restores history without sending a second message. Clear the test app’s data on that emulator before repeating the pairing test.
+
+- `--voice` checks the microphone service, Talk, mute, release, a second hold on the same session and hangup.
+- `--actions` checks automatic local reminders, disabled weather sharing, the app selection restriction, individual permission settings, URL validation and prompt handling.
+- `--wear` uses the standalone watch setup, agent and chat screens.
 
 ## Security
 

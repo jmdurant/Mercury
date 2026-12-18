@@ -50,6 +50,7 @@ public final class OpenClawTalkRelay {
     private let client: WebSocketTransport
     private let connectParameters: (String) -> [String: Any]?
     private let agentId: String
+    private let inConversation: Bool
     private let model: String?
     private let provider: String
     private var sessionKey: String?
@@ -79,14 +80,16 @@ public final class OpenClawTalkRelay {
     private var audioRequests = 0
     private var audioBytes = 0
     private var inputSamples: Int64 = 0
+    private var hasInput = false
     private let inputOrigin = ProcessInfo.processInfo.systemUptime * 1000
     private var outputTurn: String?
     private var retiredTurns: [String] = []
 
     public init(agentId: String, model: String?, provider: String = OpenClawTalkRelay.openAIProvider,
-                client: WebSocketTransport,
+                inConversation: Bool = false, client: WebSocketTransport,
                 connectParameters: @escaping (String) -> [String: Any]?) {
         self.agentId = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.inConversation = inConversation
         self.model = model
         let trimmedProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
         self.provider = trimmedProvider.isEmpty ? Self.openAIProvider : trimmedProvider
@@ -96,8 +99,8 @@ public final class OpenClawTalkRelay {
 
     #if canImport(Network)
     public convenience init(agentId: String, model: String?, provider: String = OpenClawTalkRelay.openAIProvider,
-                            connectParameters: @escaping (String) -> [String: Any]?) {
-        self.init(agentId: agentId, model: model, provider: provider, client: WSClient(),
+                            inConversation: Bool = false, connectParameters: @escaping (String) -> [String: Any]?) {
+        self.init(agentId: agentId, model: model, provider: provider, inConversation: inConversation, client: WSClient(),
                   connectParameters: connectParameters)
     }
     #endif
@@ -128,6 +131,7 @@ public final class OpenClawTalkRelay {
             fail("Voice upload fell behind. Check the connection and try again.")
             return
         }
+        hasInput = true
         audioRequests += 1
         audioBytes += data.count
         let timestamp = inputOrigin + Double(inputSamples) * 1000 / contract.inputRate
@@ -140,6 +144,12 @@ public final class OpenClawTalkRelay {
             guard !self.closing else { return }
             if case .failure(let error) = result { self.fail(error.message) }
         }
+    }
+
+    public func finishInputTurn() {
+        guard hasInput, let contract else { return }
+        appendAudio(ConversationInput.silence(sampleRate: Int(contract.inputRate)))
+        hasInput = false
     }
 
     public func acknowledgeMark(_ name: String) {
@@ -278,12 +288,14 @@ public final class OpenClawTalkRelay {
         }
         var params: [String: Any] = ["mode": "realtime", "transport": "gateway-relay",
                                      "brain": "agent-consult", "provider": provider]
-        // Voice history is stable per agent and separate from Telegram chat history.
-        if !agentId.isEmpty {
-            let key = "agent:\(agentId.lowercased()):clawwatch-voice"
-            params["sessionKey"] = key
-            sessionKey = key
+        // Only a call started inside gateway chat shares its thread. Shortcuts,
+        // standalone voice and unlinked calls retain their existing history.
+        if inConversation {
+            sessionKey = OpenClawVoiceRouting.conversationKey(agentID: agentId)
+        } else if !agentId.isEmpty {
+            sessionKey = "agent:\(agentId.lowercased()):clawwatch-voice"
         }
+        if let sessionKey { params["sessionKey"] = sessionKey }
         if let model { params["model"] = model }
         creating = true
         request("talk.session.create", params, timeout: 25) { [weak self] result in

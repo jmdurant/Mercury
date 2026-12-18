@@ -79,7 +79,8 @@ struct VoiceNoteRecordSubpage: View {
             Button("Retry") { vm.didPressSendButton() }
             Button("Cancel", role: .cancel) {}
         } message: { Text(vm.sendError ?? "") }
-        .navigationTitle(elapsedTime)
+        .task { vm.canSendOnce = await vm.sendService.chat?.regularPeer() != nil }
+        .navigationTitle(vm.sendOnce ? "Send once" : elapsedTime)
         .defaultScrollAnchor(.bottom)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -90,6 +91,12 @@ struct VoiceNoteRecordSubpage: View {
             }
             
             ToolbarItemGroup(placement: .bottomBar) {
+                if vm.canSendOnce {
+                    Button(vm.sendOnce ? "Allow replay" : "Send once", systemImage: vm.sendOnce ? "1.circle.fill" : "1.circle") {
+                        vm.sendOnce.toggle()
+                    }
+                    .disabled(vm.state == .sending)
+                }
                 
                 Button(
                     mainActionTitle,

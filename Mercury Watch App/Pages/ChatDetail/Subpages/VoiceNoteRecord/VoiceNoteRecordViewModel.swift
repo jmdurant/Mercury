@@ -35,6 +35,8 @@ class VoiceNoteRecordViewModel: NSObject {
     var state: RecordingState = .recStarted
     var hightlightIndex: Int?
     var sendError: String?
+    var canSendOnce = false
+    var sendOnce = false
     var isLoadingPlayerWaveform: Bool = false
     var isPresented: Binding<Bool>
     
@@ -112,7 +114,7 @@ class VoiceNoteRecordViewModel: NSObject {
         
         Task { @MainActor in
             do {
-                try await sendService.sendVoiceNote(filePath, Int(recorder.elapsedTime))
+                try await sendService.sendVoiceNote(filePath, Int(recorder.elapsedTime), once: sendOnce)
                 isPresented.wrappedValue = false
             } catch {
                 action.wrappedValue = nil

@@ -48,6 +48,8 @@ struct NewChatSubpage: View {
         }
         .navigationTitle(secretChat ? "Secret Chat" : "New Chat")
         .searchable(text: $vm.searchQuery, prompt: "Search contacts")
-        .onAppear { vm.loadContacts() }
+        .disabled(vm.creating)
+        .alert("Telegram could not create the chat.", isPresented: $vm.failed) { Button("OK") {} }
+        .onAppear { vm.loadContacts(secret: secretChat) }
     }
 }

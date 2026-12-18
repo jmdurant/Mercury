@@ -26,6 +26,7 @@ struct MercuryApp: App {
         WindowGroup {
 
             HomePage()
+                .modifier(DeviceActionPrompts())
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active && !isLuminanceReduced {

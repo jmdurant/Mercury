@@ -9,16 +9,15 @@
 //  Button itself is press-only, so it arms/disarms; the actual hold-to-talk
 //  is the system Talk button.
 //
-//  watchOS has no PushToTalk framework, so there it falls back to toggling a
-//  live voice session (the watch's own hands-free talk).
-//
+//  The Watch shortcut opens the in-app hold button. A shortcut has no
+//  release event and must never silently turn on a hands-free microphone.
 
 import AppIntents
 
 struct PushToTalkAgentIntent: AppIntent {
     static var title: LocalizedStringResource = "Push-to-Talk with Agent"
     static var description = IntentDescription(
-        "Enable or disable push-to-talk with your agent.")
+        "Access push-to-talk with your agent.")
     static var supportedModes: IntentModes = .foreground(.immediate)
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -29,15 +28,13 @@ struct PushToTalkAgentIntent: AppIntent {
                 ptt.leave()
                 return "Push-to-Talk off."
             }
+            if LiveVoiceService.shared.callActive { return "End your active voice session first." }
             let agentId = LiveVoiceService.shared.defaultAgentId
             ptt.join(agentId: agentId, agentName: agentId.isEmpty ? "Agent" : agentId)
             return "Push-to-Talk ready — hold the Talk button."
             #else
-            let voice = LiveVoiceService.shared
-            let active = voice.state == .live || voice.state == .connecting
-            if active { voice.stop(); return "Ended." }
-            voice.start()
-            return "Listening…"
+            LiveVoiceService.shared.showPushToTalk = true
+            return "Use Hold to talk on your Watch."
             #endif
         }
         return .result(dialog: "\(message)")

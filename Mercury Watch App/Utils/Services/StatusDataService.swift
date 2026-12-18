@@ -850,8 +850,10 @@ enum StatusDataService {
         let locGranted = locStatus == .authorizedAlways || locStatus == .authorizedWhenInUse
         #if os(watchOS)
         let platform = "watchOS"
+        let phoneCommands: [String] = []
         #else
         let platform = "iOS"
+        let phoneCommands = ["#remind"]
         #endif
         let caps: [String: Any] = [
             "platform": platform,
@@ -861,8 +863,8 @@ enum StatusDataService {
             "altimeter_available": CMAltimeter.isRelativeAltitudeAvailable(),
             "battery_available": batteryLevelPercent() != nil,
             "commands": ["#json", "#capabilities", "#status", "#health", "#heart",
-                         "#steps", "#location", "#weather", "#music", "#remind",
-                         "#navigate", "#play", "#call", "#focus", "#alert"],
+                         "#steps", "#location", "#weather", "#music", "#open",
+                         "#navigate", "#directions", "#play", "#call", "#focus", "#alert", "#notify"] + phoneCommands,
         ]
         return jsonString(caps)
     }

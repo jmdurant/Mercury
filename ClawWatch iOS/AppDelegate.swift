@@ -8,6 +8,7 @@
 
 import UIKit
 import UserNotifications
+import AgentCore
 import BackgroundTasks
 import TDLibKit
 
@@ -91,6 +92,7 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
+        if TelegramPushPrivacy.isSecret(notification.request.content.userInfo) { return [.sound, .badge] }
         // Donate a communication intent so iOS shows the sender avatar and
         // honours per-contact Focus
         NotificationService.donateCommunicationIntent(
@@ -105,7 +107,8 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse
     ) async {
         let userInfo = response.notification.request.content.userInfo
-        guard let chatId = NotificationService.extractChatId(from: userInfo) else { return }
+        guard !TelegramPushPrivacy.isSecret(userInfo),
+              let chatId = NotificationService.extractChatId(from: userInfo) else { return }
 
         switch response.actionIdentifier {
         case NotificationService.replyActionIdentifier:

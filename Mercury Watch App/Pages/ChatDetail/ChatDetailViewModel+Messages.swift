@@ -103,7 +103,7 @@ extension ChatDetailViewModel {
     @MainActor
     func insertMessage(at: InsertAt, message: MessageModel) {
         
-        guard message.stateStyle != .failed
+        guard !deletedMessageIDs.contains(message.id), message.stateStyle != .failed
         else { return }
         
         // if message has been already shown, update it by removing the old one

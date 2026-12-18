@@ -8,6 +8,7 @@
 //
 
 import SwiftUI
+import AgentCore
 import PhotosUI
 import AVFoundation
 import TDLibKit
@@ -23,6 +24,7 @@ struct MessageRow: Identifiable {
     let voiceFile: File?
     let voiceDuration: Int
     let buttonRows: [[InlineKeyboardButton]]
+    var protectedMedia = false
 }
 
 @Observable
@@ -30,9 +32,52 @@ final class ChatDetailStore: TDLibManagerProtocol {
 
     let chatId: Int64
     var messages: [MessageRow] = []
+    private var deleted = Set<Int64>()
     var photoCache: [Int: UIImage] = [:]
     var sendService: SendMessageService?
-    var autoDelete: AutoDeleteOption = .off
+    var autoDelete = 0
+    var privacyBusy = false
+    var privacyError: String?
+    var regularPeer: Int64?
+    var secretStatus: String?
+    var secret: Bool { sendService?.chat?.isSecretConversation == true }
+    var allowAutomation: Bool { sendService != nil && !secret }
+
+    @MainActor func setTimer(_ seconds: Int) {
+        guard !privacyBusy, let sendService else { return }
+        privacyBusy = true
+        Task {
+            defer { privacyBusy = false }
+            do {
+                try await sendService.setAutoDeleteTime(seconds)
+                autoDelete = seconds
+            } catch { privacyError = "Telegram did not change the timer. Check your chat permissions." }
+        }
+    }
+
+    @MainActor func startSecret() {
+        guard !privacyBusy, let regularPeer, let client = TDLibManager.shared.client else { return }
+        privacyBusy = true
+        Task {
+            defer { privacyBusy = false }
+            guard let chat = try? await client.createNewSecretChat(userId: regularPeer),
+                  chat.isSecretConversation else {
+                privacyError = "Telegram could not start a Secret Chat with this contact."
+                return
+            }
+            AppState.shared.pendingNotificationChatId = chat.id
+        }
+    }
+
+    @MainActor func updateSecret(_ value: SecretChat) {
+        guard case .chatTypeSecret(let peer) = sendService?.chat?.type,
+              peer.secretChatId == value.id else { return }
+        switch value.state {
+        case .secretChatStatePending: secretStatus = "Waiting for key exchange…"
+        case .secretChatStateReady: secretStatus = nil
+        case .secretChatStateClosed: secretStatus = "Secret Chat closed"
+        }
+    }
 
     // Push-to-talk (walkie-talkie)
     var isRecording = false
@@ -62,6 +107,10 @@ final class ChatDetailStore: TDLibManagerProtocol {
 
     func updateHandler(update: Update) {
         switch update {
+        case .updateChatMessageAutoDeleteTime(let timer) where timer.chatId == chatId:
+            Task { @MainActor in autoDelete = timer.messageAutoDeleteTime }
+        case .updateSecretChat(let event):
+            Task { @MainActor in updateSecret(event.secretChat) }
         case .updateNewMessage(let m) where m.message.chatId == chatId:
             Task { @MainActor in upsert(m.message) }
         case .updateMessageContent(let u) where u.chatId == chatId:
@@ -72,6 +121,11 @@ final class ChatDetailStore: TDLibManagerProtocol {
         case .updateDeleteMessages(let u) where u.chatId == chatId && u.isPermanent:
             let deleted = Set(u.messageIds)
             Task { @MainActor in
+                self.deleted.formUnion(deleted)
+                for row in messages where deleted.contains(row.id) {
+                    if let file = row.photoFile { photoCache[file.id] = nil }
+                    if playingMessageId == row.id || loadingVoiceMessageId == row.id { stopVoicePlayback() }
+                }
                 messages.removeAll { deleted.contains($0.id) }
             }
         default:
@@ -82,6 +136,7 @@ final class ChatDetailStore: TDLibManagerProtocol {
     func authorizationStateUpdate(state: AuthorizationState) {}
 
     @MainActor private func upsert(_ m: Message) {
+        guard !deleted.contains(m.id) else { return }
         let built = row(from: m)
         if let idx = messages.firstIndex(where: { $0.id == m.id }) {
             messages[idx] = built
@@ -102,6 +157,7 @@ final class ChatDetailStore: TDLibManagerProtocol {
     @MainActor private func updateContent(messageId: Int64, content: MessageContent) {
         guard let idx = messages.firstIndex(where: { $0.id == messageId }) else { return }
         let old = messages[idx]
+        guard !old.protectedMedia else { return }
         let parsed = Self.extractContent(content)
         messages[idx] = MessageRow(
             id: old.id,
@@ -141,6 +197,12 @@ final class ChatDetailStore: TDLibManagerProtocol {
     }
 
     private func row(from m: Message) -> MessageRow {
+        if m.protectAttachment {
+            return MessageRow(id: m.id, text: "Disappearing media", attributedText: nil,
+                              date: Foundation.Date(timeIntervalSince1970: TimeInterval(m.date)),
+                              isOutgoing: m.isOutgoing, photoFile: nil, voiceFile: nil, voiceDuration: 0,
+                              buttonRows: [], protectedMedia: true)
+        }
         let parsed = Self.extractContent(m.content)
         return MessageRow(
             id: m.id,
@@ -161,7 +223,7 @@ final class ChatDetailStore: TDLibManagerProtocol {
             let image = await FileService.getImage(for: file)
             await MainActor.run {
                 self.loadingPhotoIds.remove(file.id)
-                if let image { self.photoCache[file.id] = image }
+                if let image, self.messages.contains(where: { $0.photoFile?.id == file.id }) { self.photoCache[file.id] = image }
             }
         }
     }
@@ -187,6 +249,7 @@ final class ChatDetailStore: TDLibManagerProtocol {
                 return
             }
             await MainActor.run {
+                guard self.loadingVoiceMessageId == row.id else { return }
                 self.loadingVoiceMessageId = nil
                 do {
                     let player = try PlayerService(audioFilePath: path)
@@ -230,7 +293,8 @@ final class ChatDetailStore: TDLibManagerProtocol {
 
     /// Press-and-hold to talk: start recording a voice note.
     @MainActor func startTalking() async {
-        guard !isRecording, await AVAudioApplication.requestRecordPermission() else { return }
+        guard !isRecording, await AVAudioApplication.requestRecordPermission(),
+              !Task.isCancelled, !LiveVoiceService.shared.callActive else { return }
         stopVoicePlayback()
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString + ".m4a")
@@ -241,8 +305,17 @@ final class ChatDetailStore: TDLibManagerProtocol {
         HapticService.pttTalkStarted()
     }
 
+    @MainActor func cancelRecording() {
+        guard isRecording else { return }
+        recorder?.stopRecordingAudio()
+        if let recURL { try? FileManager.default.removeItem(at: recURL) }
+        isRecording = false
+        recorder = nil
+        recURL = nil
+    }
+
     /// Release to send. Sub-half-second holds are discarded as accidental taps.
-    @MainActor func stopTalkingAndSend() {
+    @MainActor func stopTalkingAndSend(once: Bool) {
         guard isRecording, let rec = recorder, let url = recURL else { return }
         rec.stopRecordingAudio()
         let duration = rec.elapsedTime
@@ -255,9 +328,10 @@ final class ChatDetailStore: TDLibManagerProtocol {
         Task {
             guard let sendService else { HapticService.actionFailed(); return }
             do {
-                try await sendService.sendVoiceNote(url, Int(duration))
+                try await sendService.sendVoiceNote(url, Int(duration), once: once)
                 HapticService.messageSent()
             } catch {
+                privacyError = "Telegram could not send this voice note."
                 HapticService.actionFailed()
             }
         }
@@ -267,7 +341,13 @@ final class ChatDetailStore: TDLibManagerProtocol {
         do {
             if let chat = try await TDLibManager.shared.client?.getChat(chatId: chatId) {
                 if sendService == nil { sendService = SendMessageService(chat: chat) }
-                autoDelete = AutoDeleteOption.from(seconds: chat.messageAutoDeleteTime)
+                autoDelete = chat.messageAutoDeleteTime
+                if case .chatTypeSecret(let info) = chat.type {
+                    secretStatus = "Waiting for key exchange…"
+                    if let state = try? await TDLibManager.shared.client?.getSecretChat(secretChatId: info.secretChatId) {
+                        updateSecret(state)
+                    }
+                } else { regularPeer = await chat.regularPeer() }
             }
             // getChatHistory returns a TDLib-chosen count that can be far smaller
             // than `limit` — on the first open of a chat it's often just the last
@@ -285,7 +365,7 @@ final class ChatDetailStore: TDLibManagerProtocol {
                 guard collected.count < 30, let oldest = batch.last?.id, oldest != 0 else { break }
                 fromMessageId = oldest
             }
-            messages = collected.reversed().map { row(from: $0) }
+            messages = collected.reversed().filter { !deleted.contains($0.id) }.map { row(from: $0) }
         } catch {
             LoggerService(ChatDetailStore.self).log(error, level: .error)
         }
@@ -373,6 +453,10 @@ struct ChatDetailScreen: View {
     @State private var store: ChatDetailStore
     @State private var draft = ""
     @State private var pickedItem: PhotosPickerItem?
+    @State private var sendOnce = false
+    @State private var confirmSecret = false
+    @State private var noteStart: Task<Void, Never>?
+    @GestureState private var holdingNote = false
     @State private var showLiveVoice = false
     @State private var node = OpenClawNodeService.shared
     @State private var didInitialScroll = false
@@ -381,7 +465,14 @@ struct ChatDetailScreen: View {
     /// A chat is a live-voice target if it's explicitly an assistant chat, or
     /// its title matches an agent from the gateway roster (auto-routing).
     private var isVoiceChat: Bool {
-        store.isAssistantChat || node.agent(forChatTitle: title) != nil
+        store.allowAutomation && (store.isAssistantChat || node.agent(forChatTitle: title) != nil)
+    }
+
+    private var linkedAgent: OpenClawNodeService.OCAgent? {
+        guard isVoiceChat else { return nil }
+        let saved = LiveVoiceService.shared.agentId(forChat: store.chatId)
+        if saved.isEmpty { return node.agent(forChatTitle: title) }
+        return node.agents.first { $0.id == saved } ?? .init(id: saved, name: saved)
     }
 
     private let quickReplies = ["👍", "On my way", "Thanks!", "Give me a minute", "Call you soon"]
@@ -443,9 +534,30 @@ struct ChatDetailScreen: View {
                     }
                 }
             }
-            composeBar
+            if let agent = linkedAgent, !store.isRecording {
+                AgentVoiceControls(agentID: agent.id, linkedName: agent.name)
+                    .id(agent.id)
+                    .padding(.horizontal)
+            }
+            if let status = store.secretStatus {
+                Text(status).font(.caption).padding()
+            } else {
+                if sendOnce {
+                    Button("Next photo or voice note sends once · Cancel") { sendOnce = false }
+                        .font(.caption).disabled(store.isRecording || pickedItem != nil)
+                }
+                composeBar.disabled(store.sendService == nil || pickedItem != nil)
+            }
         }
-        .navigationTitle(title)
+        .navigationTitle(store.secret ? "🔒 " + title : title)
+        .confirmationDialog("Start a separate Secret Chat with " + title + "?", isPresented: $confirmSecret, titleVisibility: .visible) {
+            Button("Start Secret Chat") { store.startSecret() }
+        } message: {
+            Text("This device keeps the encrypted chat. Your existing conversation stays as it is.")
+        }
+        .alert("Telegram", isPresented: Binding(get: { store.privacyError != nil }, set: { if !$0 { store.privacyError = nil } })) {
+            Button("OK") {}
+        } message: { Text(store.privacyError ?? "") }
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showLiveVoice) {
             LiveVoiceView(isPresented: $showLiveVoice, chatId: store.chatId, agentLabel: title)
@@ -456,9 +568,9 @@ struct ChatDetailScreen: View {
                     Button {
                         showLiveVoice = true
                     } label: {
-                        Image(systemName: "waveform.circle")
+                        Image(systemName: "slider.horizontal.3")
                     }
-                    .accessibilityLabel("Live voice with \(title)")
+                    .accessibilityLabel("Voice settings for \(title)")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -470,29 +582,45 @@ struct ChatDetailScreen: View {
                           : "antenna.radiowaves.left.and.right")
                         .foregroundStyle(store.isPTTChat ? Color.green : Color.secondary)
                 }
+                .disabled(!store.allowAutomation)
+                .accessibilityLabel(store.isPTTChat ? "Disable Telegram voice note autoplay" : "Enable Telegram voice note autoplay")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Picker("Disappearing Messages", selection: Binding(
-                        get: { store.autoDelete },
-                        set: { option in
-                            store.autoDelete = option
-                            store.sendService?.setAutoDeleteTime(option.rawValue)
-                        }
-                    )) {
-                        ForEach(AutoDeleteOption.allCases) { option in
-                            Text(option.label).tag(option)
+                    if store.regularPeer != nil {
+                        Button("New Secret Chat", systemImage: "lock") { confirmSecret = true }
+                        Toggle("Send next photo or voice note once", isOn: $sendOnce)
+                    }
+                    if store.secret {
+                        Text("Secret Chat · End-to-end encrypted on this device")
+                    }
+                    Menu("Disappearing messages · " + ChatPrivacy.duration(store.autoDelete)) {
+                        Text(store.secret ? "After reading" : "After sending")
+                        ForEach(ChatPrivacy.timers(secret: store.secret), id: \.self) { seconds in
+                            Button {
+                                store.setTimer(seconds)
+                            } label: {
+                                if seconds == store.autoDelete {
+                                    Label(ChatPrivacy.duration(seconds), systemImage: "checkmark")
+                                } else { Text(ChatPrivacy.duration(seconds)) }
+                            }
                         }
                     }
                 } label: {
-                    Image(systemName: store.autoDelete == .off ? "timer" : "timer.circle.fill")
-                        .foregroundStyle(store.autoDelete == .off ? Color.secondary : Color.blue)
+                    Image(systemName: store.autoDelete == 0 ? "timer" : "timer.circle.fill")
+                        .foregroundStyle(store.autoDelete == 0 ? Color.secondary : Color.blue)
                 }
+                .disabled(store.sendService == nil || store.privacyBusy || store.isRecording || pickedItem != nil || store.secretStatus != nil)
+                .accessibilityLabel("Chat privacy and disappearing messages")
             }
         }
         .task { await store.load() }
         .onAppear { store.openChat() }
+        .onChange(of: holdingNote) { _, holding in
+            if !holding { cancelNote() }
+        }
         .onDisappear {
+            cancelNote()
             store.stopVoicePlayback()
             store.closeChat()
         }
@@ -672,6 +800,12 @@ struct ChatDetailScreen: View {
         }
     }
 
+    private func cancelNote() {
+        noteStart?.cancel()
+        noteStart = nil
+        store.cancelRecording()
+    }
+
     private var composeBar: some View {
         HStack(spacing: 8) {
             PhotosPicker(selection: $pickedItem, matching: .images) {
@@ -684,21 +818,31 @@ struct ChatDetailScreen: View {
             } label: {
                 Image(systemName: "bolt.fill").font(.title3)
             }
-            TextField("Message", text: $draft)
+            TextField(isVoiceChat ? "Telegram message" : "Message", text: $draft)
                 .textFieldStyle(.roundedBorder)
             if draft.trimmingCharacters(in: .whitespaces).isEmpty {
-                // Hold to talk (walkie-talkie)
+                // Telegram sends recordings. It never streams to the gateway.
                 Image(systemName: store.isRecording ? "waveform.circle.fill" : "mic.fill")
                     .font(.title2)
                     .foregroundStyle(store.isRecording ? .red : .blue)
+                    .accessibilityLabel("Hold to send a Telegram voice note")
+                    .allowsHitTesting(!LiveVoiceService.shared.callActive)
+                    .opacity(LiveVoiceService.shared.callActive ? 0.35 : 1)
                     .scaleEffect(store.isRecording ? 1.25 : 1)
                     .animation(.spring(duration: 0.25), value: store.isRecording)
                     .gesture(
                         DragGesture(minimumDistance: 0)
+                            .updating($holdingNote) { _, held, _ in held = true }
                             .onChanged { _ in
-                                if !store.isRecording { Task { await store.startTalking() } }
+                                if noteStart == nil { noteStart = Task { await store.startTalking() } }
                             }
-                            .onEnded { _ in store.stopTalkingAndSend() }
+                            .onEnded { _ in
+                                noteStart?.cancel()
+                                noteStart = nil
+                                let once = sendOnce
+                                if store.isRecording { sendOnce = false }
+                                store.stopTalkingAndSend(once: once)
+                            }
                     )
             } else {
                 Button {
@@ -716,12 +860,19 @@ struct ChatDetailScreen: View {
     }
 
     private func sendPickedPhoto(_ item: PhotosPickerItem) async {
-        guard let data = try? await item.loadTransferable(type: Data.self) else { return }
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString + ".jpg")
-        try? data.write(to: url)
-        store.sendService?.sendPhoto(fileURL: url, caption: draft)
-        draft = ""
-        pickedItem = nil
+        let once = sendOnce
+        let caption = draft
+        defer { pickedItem = nil }
+        guard let data = try? await item.loadTransferable(type: Data.self), let service = store.sendService else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        do {
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            try await service.sendPhoto(fileURL: url, caption: caption, once: once)
+            if draft == caption { draft = "" }
+            sendOnce = false
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            store.privacyError = "Telegram could not send this photo."
+        }
     }
 }

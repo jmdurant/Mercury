@@ -155,6 +155,14 @@ enum PlatformAudio {
         #endif
     }
 
+    static func setCapture(_ enabled: Bool) -> String {
+        #if os(Android)
+        return AndroidPlatform.shared.setVoiceCapture(enabled)
+        #else
+        return ""
+        #endif
+    }
+
     static func stop() {
         #if os(Android)
         AndroidPlatform.shared.stopVoiceAudio()
@@ -287,6 +295,33 @@ enum PlatformSensors {
         #endif
     }
 
+    static func workoutSummary() -> String? {
+        #if os(Android)
+        let value = AndroidPlatform.shared.workoutSummary()
+        return value.isEmpty ? nil : value
+        #else
+        return nil
+        #endif
+    }
+
+    static func forecast() async -> String {
+        #if os(Android)
+        return await withCheckedContinuation { continuation in
+            AndroidPlatform.shared.forecast { continuation.resume(returning: $0) }
+        }
+        #else
+        return ""
+        #endif
+    }
+
+    static func launchSelected(_ name: String) -> Bool {
+        #if os(Android)
+        AndroidPlatform.shared.launchSelected(name)
+        #else
+        false
+        #endif
+    }
+
     static func calendarSummary() -> String? {
         #if os(Android)
         let s = AndroidPlatform.shared.calendarSummary()
@@ -361,6 +396,46 @@ enum PlatformTelegram {
     static func sendText(chatId: Int64, text: String) {
         #if os(Android)
         AndroidPlatform.shared.tdlibSendText(chatId: chatId, text: text)
+        #endif
+    }
+
+    static func fetchFile(_ id: Int, result: @escaping (String) -> Void) {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibFetchFile(id: id, result: result)
+        #else
+        result("")
+        #endif
+    }
+
+    static func choosePhoto(_ chat: TelegramChatRow) {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibChoosePhoto(chat: chat.id, title: chat.title, allowOnce: chat.canStartSecret)
+        #endif
+    }
+
+    static func record(_ chat: Int64) -> String {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibRecord(chat: chat)
+        #else
+        "Recording requires Android."
+        #endif
+    }
+
+    static func finishRecording(send: Bool, once: Bool) {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibFinishRecording(send: send, once: once)
+        #endif
+    }
+
+    static func play(_ row: TelegramMessageRow, fileID: Int, automatic: Bool) {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibPlay(chat: row.chatId, message: row.id, file: fileID, automatic: automatic)
+        #endif
+    }
+
+    static func stopPlaying() {
+        #if os(Android)
+        AndroidPlatform.shared.tdlibStopPlaying()
         #endif
     }
 

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.provider.CalendarContract
 import androidx.core.content.ContextCompat
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
@@ -77,6 +78,23 @@ object AndroidHealthHelper {
                 val sessions = hc.readRecords(req).records
                 val totalMinutes = sessions.sumOf { ChronoUnit.MINUTES.between(it.startTime, it.endTime) }
                 if (totalMinutes <= 0) "" else "Slept ${totalMinutes / 60}h ${totalMinutes % 60}m in the last 24h"
+            }
+        }.getOrDefault("")
+    }
+
+    fun workoutSummary(context: Context): String {
+        val hc = clientOrNull(context) ?: return ""
+        return runCatching {
+            runBlocking {
+                val now = Instant.now()
+                val request = ReadRecordsRequest(
+                    recordType = ExerciseSessionRecord::class,
+                    timeRangeFilter = TimeRangeFilter.between(now.minus(7, ChronoUnit.DAYS), now),
+                    ascendingOrder = false, pageSize = 1
+                )
+                val workout = hc.readRecords(request).records.firstOrNull() ?: return@runBlocking ""
+                val minutes = ChronoUnit.MINUTES.between(workout.startTime, workout.endTime)
+                "Last workout: $minutes minutes on " + workout.startTime.atZone(ZoneId.systemDefault()).toLocalDate()
             }
         }.getOrDefault("")
     }

@@ -64,6 +64,7 @@ struct AgentSettingsScreen: View {
                             }
                         ))
                     }
+                    NavigationLink("App actions") { DeviceActionSettings() }
                     Button("Enable notifications") { NotificationService.requestAuthorization() }
                     if AutoResponderStore.isConsented(.health) {
                         Button("Review Health access") { StatusDataService.requestHealthPermissions() }
@@ -71,7 +72,7 @@ struct AgentSettingsScreen: View {
                 } header: {
                     Text("Agent may access")
                 } footer: {
-                    Text("Controls which data and actions designated assistant chats can request.")
+                    Text("These permissions apply to OpenClaw and designated Telegram chats.")
                 }
 
                 // MARK: Node (primary setup)

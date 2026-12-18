@@ -20,8 +20,18 @@ final class NotificationService: UNNotificationServiceExtension {
         withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
     ) {
         self.contentHandler = contentHandler
-        bestAttempt = request.content.mutableCopy() as? UNMutableNotificationContent
+        if TelegramPushPrivacy.isSecret(request.content.userInfo) {
+            let hidden = UNMutableNotificationContent()
+            hidden.title = "AgentOnDemand"
+            hidden.body = "New Secret Chat activity"
+            hidden.badge = request.content.badge
+            hidden.sound = request.content.sound
+            bestAttempt = hidden
+            contentHandler(hidden)
+            return
+        }
 
+        bestAttempt = request.content.mutableCopy() as? UNMutableNotificationContent
         guard let best = bestAttempt else {
             contentHandler(request.content)
             return

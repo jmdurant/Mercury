@@ -32,6 +32,23 @@ final class OpenClawChatTests: XCTestCase {
         ]])
     }
 
+    func testVoiceHistoryRefreshIsScopedAndDoesNotInterruptSending() {
+        start(socket)
+        let count = socket.sent.count
+        chat.refreshAfterVoice(agentID: "someone-else")
+        XCTAssertEqual(socket.sent.count, count)
+        chat.refreshAfterVoice(agentID: "Nurse-Claw")
+        XCTAssertEqual(socket.sent.count, count + 1)
+        XCTAssertEqual(socket.sent.last?["method"] as? String, "chat.history")
+        socket.reply(method: "chat.history", payload: ["messages": [["role": "assistant", "content": "spoken reply"]]])
+        XCTAssertEqual(chat.messages.last?.text, "spoken reply")
+        XCTAssertTrue(chat.send("follow up"))
+        chat.refreshAfterVoice(agentID: "Nurse-Claw")
+        XCTAssertTrue(chat.waiting)
+        XCTAssertEqual(socket.sent.last?["method"] as? String, "chat.send")
+        chat.close()
+    }
+
     func testHistorySendStreamAndIsolation() throws {
         start(socket)
         XCTAssertEqual(chat.messages.map(\.text), ["hi", "hello"])

@@ -12,6 +12,7 @@ struct ChatRow: Identifiable, Hashable {
     let id: Int64
     let title: String
     let subtitle: String
+    let secret: Bool
     let unread: Int
     let date: Int
 }
@@ -61,11 +62,14 @@ final class ChatListStore: TDLibManagerProtocol {
             for id in ids {
                 guard let chat = try await TDLibManager.shared.client?.getChat(chatId: id)
                 else { continue }
-                let subtitle = chat.lastMessage.map { String($0.content.description.characters) } ?? ""
+                let subtitle = chat.isSecretConversation ? "Secret Chat" : chat.lastMessage.map {
+                    $0.hidesPreview ? "Disappearing message" : String($0.content.description.characters)
+                } ?? ""
                 loaded.append(ChatRow(
                     id: chat.id,
                     title: chat.title,
                     subtitle: subtitle,
+                    secret: chat.isSecretConversation,
                     unread: chat.unreadCount,
                     date: chat.lastMessage?.date ?? 0
                 ))
@@ -229,12 +233,14 @@ struct ChatListScreen: View {
                         }.tint(.yellow)
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button {
-                            toggleAgent(row)
-                        } label: {
-                            Label(agentChats.contains(row.id) ? "Not agent" : "Agent",
-                                  systemImage: agentChats.contains(row.id) ? "person.crop.circle.badge.xmark" : "brain")
-                        }.tint(.carolina)
+                        if !row.secret {
+                            Button {
+                                toggleAgent(row)
+                            } label: {
+                                Label(agentChats.contains(row.id) ? "Not agent" : "Agent",
+                                      systemImage: agentChats.contains(row.id) ? "person.crop.circle.badge.xmark" : "brain")
+                            }.tint(.carolina)
+                        }
                     }
                     .contextMenu {
                         Button {
@@ -243,18 +249,20 @@ struct ChatListScreen: View {
                             Label(pinned.contains(row.id) ? "Unpin" : "Pin",
                                   systemImage: pinned.contains(row.id) ? "pin.slash" : "pin")
                         }
-                        Button {
-                            toggleAgent(row)
-                        } label: {
-                            Label(agentChats.contains(row.id) ? "Remove agent label" : "Mark as agent",
-                                  systemImage: "brain")
-                        }
-                        if agentChats.contains(row.id) {
+                        if !row.secret {
                             Button {
-                                agentIdDraft = LiveVoiceService.shared.agentId(forChat: row.id)
-                                editing = row
+                                toggleAgent(row)
                             } label: {
-                                Label("Set agent id…", systemImage: "tag")
+                                Label(agentChats.contains(row.id) ? "Remove agent label" : "Mark as agent",
+                                      systemImage: "brain")
+                            }
+                            if agentChats.contains(row.id) {
+                                Button {
+                                    agentIdDraft = LiveVoiceService.shared.agentId(forChat: row.id)
+                                    editing = row
+                                } label: {
+                                    Label("Set agent id…", systemImage: "tag")
+                                }
                             }
                         }
                     }
@@ -289,6 +297,7 @@ struct ChatListScreen: View {
                     id: chat.id,
                     title: chat.title,
                     subtitle: "",
+                    secret: chat.isSecretConversation,
                     unread: chat.unreadCount,
                     date: chat.lastMessage?.date ?? 0
                 )
@@ -318,12 +327,13 @@ struct ChatListScreen: View {
     }
 
     private func rowLabel(_ row: ChatRow) -> some View {
-        let isAgent = agentChats.contains(row.id)
+        let isAgent = !row.secret && agentChats.contains(row.id)
         let agentId = LiveVoiceService.shared.agentId(forChat: row.id)
         return HStack(spacing: 12) {
             initialsCircle(row.title, agent: isAgent)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
+                    if row.secret { Image(systemName: "lock.fill").foregroundStyle(.green) }
                     Text(row.title).font(.headline).lineLimit(1)
                     if pinned.contains(row.id) {
                         Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary)
@@ -357,6 +367,7 @@ struct ChatListScreen: View {
     }
 
     private func toggleAgent(_ row: ChatRow) {
+        guard !row.secret else { return }
         let on = !agentChats.contains(row.id)
         AutoResponderStore.setAssistantChat(row.id, enabled: on)
         if on {

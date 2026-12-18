@@ -9,6 +9,7 @@ import Foundation
 import WatchKit
 import AVFAudio
 import UserNotifications
+import AgentCore
 import TDLibKit
 
 class AppDelegate: NSObject, WKApplicationDelegate {
@@ -89,6 +90,10 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
     ) {
         // Donate communication intent so Siri can announce messages
         let userInfo = notification.request.content.userInfo
+        if TelegramPushPrivacy.isSecret(userInfo) {
+            completionHandler([.sound, .badge])
+            return
+        }
         NotificationService.donateCommunicationIntent(
             from: notification.request.content,
             userInfo: userInfo
@@ -130,7 +135,8 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
     ) {
         let userInfo = response.notification.request.content.userInfo
 
-        guard let chatId = NotificationService.extractChatId(from: userInfo) else {
+        guard !TelegramPushPrivacy.isSecret(userInfo),
+              let chatId = NotificationService.extractChatId(from: userInfo) else {
             completionHandler()
             return
         }

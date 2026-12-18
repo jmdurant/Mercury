@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import AgentCore
 
 struct ChatDetailPage: View {
     
@@ -71,26 +72,30 @@ struct ChatDetailPage: View {
                         Button("Search", systemImage: "magnifyingglass") {
                             vm.showSearchView = true
                         }
-                        Button {
-                            vm.isAssistantChat.toggle()
-                            AutoResponderStore.toggleAssistantChat(vm.chatId)
-                            HapticService.messageSent()
-                        } label: {
-                            Image(systemName: vm.isAssistantChat ? "brain.fill" : "brain")
-                                .foregroundStyle(vm.isAssistantChat ? .green : .white)
+                        if vm.chatType != nil && !vm.isSecretChat {
+                            Button {
+                                vm.isAssistantChat.toggle()
+                                AutoResponderStore.toggleAssistantChat(vm.chatId)
+                                HapticService.messageSent()
+                            } label: {
+                                Image(systemName: vm.isAssistantChat ? "brain.fill" : "brain")
+                                    .foregroundStyle(vm.isAssistantChat ? .green : .white)
+                            }
                         }
                         Button {
                             vm.showAutoDeleteDialog = true
                         } label: {
-                            Image(systemName: vm.autoDelete == .off ? "timer" : "timer.circle.fill")
-                                .foregroundStyle(vm.autoDelete == .off ? .white : .green)
+                            Image(systemName: vm.autoDelete == 0 ? "timer" : "timer.circle.fill")
+                                .foregroundStyle(vm.autoDelete == 0 ? .white : .green)
                         }
+                        .disabled(vm.sendService == nil || vm.savingTimer || vm.secretChatState != nil)
+                        .accessibilityLabel("Disappearing messages")
                     }
                     .font(.caption2)
                 }
 
                 ToolbarItemGroup(placement: .bottomBar) {
-                    if !vm.isChatBlocked { toolbarActions() }
+                    if !vm.isChatBlocked && vm.secretChatState == nil { toolbarActions() }
                 }
             }
             .containerBackground(for: .navigation) {
@@ -183,11 +188,14 @@ struct ChatDetailPage: View {
             ChatSearchSubpage(vm: ChatSearchViewModel(chatId: vm.chatId))
         }
         .confirmationDialog("Disappearing Messages", isPresented: $vm.showAutoDeleteDialog) {
-            ForEach(AutoDeleteOption.allCases) { option in
-                Button(option.label) { vm.setAutoDelete(option) }
+            ForEach(ChatPrivacy.timers(secret: vm.isSecretChat), id: \.self) { seconds in
+                Button(ChatPrivacy.duration(seconds)) { vm.setAutoDelete(seconds) }
             }
         } message: {
-            Text("Auto-delete messages in this chat")
+            Text(ChatPrivacy.duration(vm.autoDelete) + (vm.isSecretChat ? " · After reading" : " · After sending"))
+        }
+        .alert("Telegram did not change the timer.", isPresented: $vm.timerFailed) {
+            Button("OK") {}
         }
         .sheet(isPresented: $vm.showLocationView) {
             if let sendService = vm.sendService {
@@ -238,9 +246,9 @@ struct ChatDetailPage: View {
     
     @ViewBuilder
     func toolbarActions() -> some View {
-        if vm.isAssistantChat || !LiveVoiceService.shared.agentId(forChat: vm.chatId).isEmpty
-            || OpenClawNodeService.shared.agent(forChatTitle: vm.chatName ?? "") != nil {
-            Button("Talk to Agent", systemImage: "waveform") { showLiveVoice = true }
+        if !vm.isSecretChat && (vm.isAssistantChat || !LiveVoiceService.shared.agentId(forChat: vm.chatId).isEmpty
+            || OpenClawNodeService.shared.agent(forChatTitle: vm.chatName ?? "") != nil) {
+            Button("Agent voice", systemImage: "waveform") { showLiveVoice = true }
         }
 
         if vm.canSendText ?? false {
@@ -265,8 +273,8 @@ struct ChatDetailPage: View {
             }
         }
 
-        if vm.canSendVoiceNotes ?? false {
-            Button("Walkie", systemImage: "antenna.radiowaves.left.and.right") {
+        if !vm.isSecretChat && (vm.canSendVoiceNotes ?? false) {
+            Button("Voice notes", systemImage: "antenna.radiowaves.left.and.right") {
                 vm.showPTTView = true
             }
         }

@@ -3,31 +3,47 @@ import AgentCore
 
 struct ContentView: View {
     @State var model = AppViewModel.shared
-    @State var selectedTab = "node"
 
     init() {}
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            GatewayTab()
-                .tag("node")
-                .tabItem { Label("Node", systemImage: "house") }
-
-            TelegramChatsTab()
-                .tag("chats")
-                .tabItem { Label("Telegram", systemImage: "paperplane") }
-
-            VoiceTab()
-                .tag("voice")
-                .tabItem { Label("Voice", systemImage: "phone") }
-
-            SettingsTab()
-                .tag("settings")
-                .tabItem { Label("Settings", systemImage: "gearshape") }
+        let pending = model.pendingAction
+        Group {
+            if model.isWatch { WearHome() }
+            else { phoneTabs }
         }
-        .onChange(of: model.voiceTabRequest) { _, _ in selectedTab = "voice" }
+        .sheet(isPresented: Binding(
+            get: { model.pendingAction != nil },
+            set: { shown in
+                if !shown, let pending { model.actionReview.answer(pending.id, allow: false) }
+            }
+        )) {
+            if let request = model.pendingAction {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text(request.source).font(.caption).foregroundStyle(.secondary)
+                        Text(request.action.kind.label + "?").font(.headline)
+                        Text(request.action.detail)
+                        Button("Allow once") { model.actionReview.answer(request.id, allow: true) }
+                            .buttonStyle(.borderedProminent)
+                        Button("Decline") { model.actionReview.answer(request.id, allow: false) }
+                            .buttonStyle(.bordered)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(model.isWatch ? 29 : 16)
+                }
+                .onDisappear { model.actionReview.answer(request.id, allow: false) }
+            }
+        }
     }
-
+    private var phoneTabs: some View {
+        TabView(selection: $model.selectedTab) {
+            GatewayTab().tag("node").tabItem { Label("OpenClaw", systemImage: "house") }
+            TelegramChatsTab().tag("chats").tabItem { Label("Telegram", systemImage: "paperplane") }
+            VoiceTab().tag("voice").tabItem { Label("Voice", systemImage: "phone") }
+            SettingsTab().tag("settings").tabItem { Label("Settings", systemImage: "gearshape") }
+        }
+    }
 }
 
 struct VoiceTab: View {
@@ -185,9 +201,9 @@ struct GatewayTab: View {
         NavigationStack {
             List {
                 if model.nodeStatus == .connected {
-                    Section("Message an agent") {
+                    Section("Agents") {
                         if model.agents.isEmpty {
-                            NavigationLink("Message agent") {
+                            NavigationLink("Gateway agent") {
                                 GatewayChatScreen(agentID: model.agentsDefaultId, title: "Agent")
                             }
                         }
@@ -287,6 +303,33 @@ struct SettingsTab: View {
                     }
                 }
 
+                Section("App actions") {
+                    ForEach(DeviceAction.Kind.android) { kind in
+                        Picker(kind.label, selection: Binding(
+                            get: { model.actionMode(kind) },
+                            set: { model.setActionMode($0, for: kind) }
+                        )) {
+                            ForEach(DeviceAction.Mode.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                    }
+                    Text("Automatic actions run without asking. Enable Actions above. Directions also require Location and reminders require Calendar.")
+                        .font(.caption)
+                    NavigationLink("Local reminders") { AndroidRemindersView() }
+                    if model.actionMode(.launchApp) != .disabled {
+                        Button(model.allowedPackage.isEmpty ? "Choose allowed app" : "Change allowed app") { model.chooseApp() }
+                        Text(model.allowedPackage.isEmpty ? "OpenClaw can only launch an app you select." : "Allowed package: " + model.allowedPackage)
+                            .font(.caption)
+                    }
+                }
+
+                Section("Weather") {
+                    Toggle("Allow weather forecasts", isOn: $model.allowForecast)
+                    Text("Sends your location rounded to 0.1° to MET Norway (api.met.no) when an agent requests weather. Requires Location.")
+                        .font(.caption)
+                }
+
                 Section("Gateway Connection") {
                     NavigationLink("Gateway setup") { GatewayEditor() }
                     TextField("Device Name", text: $model.deviceName)
@@ -320,6 +363,10 @@ struct SettingsTab: View {
                             .foregroundStyle(.secondary)
                     }
                     SecureField("Telegram #command token (optional)", text: $model.commandToken)
+                    Toggle("Answer natural questions", isOn: $model.naturalQuestions)
+                        .disabled(!model.commandToken.isEmpty)
+                    Text("Recognizes short questions in chats marked as agents, such as “How many steps today?” A command token restricts replies to tagged commands.")
+                        .font(.caption)
                     TextField("API ID override (optional)", text: $model.telegramApiIdOverride)
                     SecureField("API Hash override (optional)", text: $model.telegramApiHashOverride)
                     if model.telegramAuthState == .ready {
@@ -416,6 +463,89 @@ struct GatewayEditor: View {
     }
 }
 
+/// The visible conversation owns its call. A Telegram link supplies only the
+/// agent ID. Its message history and voice notes stay in Telegram.
+struct AgentVoiceControls: View {
+    let agentID: String
+    var linkedName: String? = nil
+    @State var model = AppViewModel.shared
+    @State var pressing = false
+
+    private var mine: Bool { model.conversationAgentID == agentID }
+    private var active: Bool { mine && model.callActive }
+    private var handsFree: Bool { active && !model.inputMode.pushToTalk }
+    private var status: String {
+        if model.voiceState == .connecting { return "Connecting…" }
+        if model.isAgentSpeaking { return "Speaking" }
+        switch model.inputMode {
+        case .held: return "Mic on"
+        case .released: return "Mic off"
+        case .handsFree: return "Listening"
+        case .muted: return "Muted"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let linkedName {
+                Text("Telegram text · Voice with " + linkedName).font(.caption)
+            }
+            if model.callActive && !mine {
+                Button("End other voice session") { model.stopVoice() }
+            } else {
+                // Keep the gesture in the same Compose slot as the call changes
+                // state and captions appear, including the initial connection.
+                VStack(spacing: 4) {
+                    if mine, let error = model.voiceLastError {
+                        Text(error).font(.caption).foregroundStyle(.red)
+                    }
+                    if active {
+                        HStack {
+                            Text(status).font(.caption)
+                            Spacer()
+                            Button("End") { model.stopVoice() }.tint(.red)
+                        }
+                        if let notice = model.voiceNotice { Text(notice).font(.caption) }
+                        if !model.userTranscript.isEmpty { Text(model.userTranscript).lineLimit(2).font(.caption) }
+                        if !model.assistantTranscript.isEmpty { Text(model.assistantTranscript).lineLimit(3) }
+                    }
+                }
+                HStack(spacing: 12) {
+                    if handsFree {
+                        Button(model.inputMode == .muted ? "Unmute" : "Mute") { model.toggleMute() }
+                            .disabled(model.voiceState != .live)
+                            .buttonStyle(.bordered)
+                    } else {
+                        Button("Talk") { model.beginConversation(agentID: agentID, holding: false) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(pressing)
+                        Text(pressing ? (model.voiceState == .connecting ? "Keep holding…" : "Release to finish") : "Hold to talk")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .background(pressing ? Color.red.opacity(0.22) : Color.blue.opacity(0.16))
+                            .cornerRadius(24)
+                            .simultaneousGesture(DragGesture(minimumDistance: 0)
+                                .onChanged { _ in
+                                    guard !pressing else { return }
+                                    pressing = true
+                                    model.beginConversation(agentID: agentID, holding: true)
+                                }
+                                .onEnded { _ in
+                                    pressing = false
+                                    if mine { model.releaseHold() }
+                                })
+                    }
+                }
+            }
+        }
+        .padding(.horizontal)
+        .onDisappear {
+            pressing = false
+            if mine { model.stopVoice() }
+        }
+    }
+}
+
 struct GatewayChatScreen: View {
     let agentID: String
     let title: String
@@ -448,18 +578,64 @@ struct GatewayChatScreen: View {
                 .onChange(of: chat.messages.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
                 .onChange(of: chat.reply) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
             }
+            AgentVoiceControls(agentID: agentID)
             HStack {
                 TextField("Message", text: $draft)
                 Button("Send") { if model.chat.send(draft) { draft = "" } }
-                    .disabled(!chat.ready || chat.waiting)
+                    .disabled(!chat.ready || chat.waiting || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }.padding()
         }
         .navigationTitle(title)
+        .toolbar { ToolbarItem(placement: .automatic) { GatewayPrivacyControl() } }
         .onAppear { model.openChat(agentID: agentID) }
         .onDisappear { model.chat.close() }
+        .onChange(of: model.conversationAgentID) { previous, next in
+            if previous == agentID && next == nil { model.chat.refreshAfterVoice(agentID: agentID) }
+        }
         .onChange(of: chat.failedDraft) { _, text in if let text, draft.isEmpty { draft = text } }
         .onChange(of: model.nodeStatus) { _, status in
             if status == .connected { model.openChat(agentID: agentID) }
         }
+    }
+}
+
+struct AndroidRemindersView: View {
+    @State var model = AppViewModel.shared
+    var body: some View {
+        List {
+            Text("Saved on this device by your agents. These reminders have no scheduled alarm.").font(.caption)
+            if model.reminders.isEmpty { Text("No pending reminders") }
+            ForEach(Array(model.reminders.indices), id: \.self) { index in
+                if model.reminders.indices.contains(index) {
+                    HStack {
+                        Text(model.reminders[index])
+                        Spacer()
+                        Button("Done") {
+                            if model.reminders.indices.contains(index) { model.reminders.remove(at: index) }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Local reminders")
+    }
+}
+
+struct GatewayPrivacyControl: View {
+    @State var model = AppViewModel.shared
+    @State var show = false
+    @State var unavailable = false
+
+    var body: some View {
+        Button("Saved chat") { show = true }
+            .alert("Chat privacy", isPresented: $show) {
+                if let url = model.controlURL {
+                    Button("Open Control UI") { unavailable = !PlatformSensors.openExternalURL(url.absoluteString) }
+                }
+                Button("Close", role: .cancel) {}
+            } message: { Text(ChatPrivacy.gatewayNotice) }
+            .alert("Open your gateway in a browser.", isPresented: $unavailable) {
+                Button("OK") {}
+            }
     }
 }

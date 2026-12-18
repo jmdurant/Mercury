@@ -30,33 +30,19 @@ struct WatchAgentConversation: View {
         return agents.first { $0.id == id }?.name ?? id
     }
 
-    private var status: String {
-        switch voice.state {
-        case .idle: "Ready"
-        case .connecting: "Connecting…"
-        case .live: "Live"
-        case .error: "Connection ended"
-        }
-    }
-
     var body: some View {
         List {
             Section {
                 Text(agentName).font(.headline)
-                Text(status).foregroundStyle(.secondary)
-                Button(active ? "End" : "Talk", systemImage: active ? "phone.down.fill" : "waveform") {
-                    if active { voice.stop() } else { voice.start(agentId: selectedAgent) }
+                if active && voice.conversationAgentID == nil {
+                    Button("End hands-free") { voice.stop() }.tint(.red)
+                } else if selectedAgent.isEmpty && (chatId != nil || voice.backend == .custom) {
+                    Text("Choose an agent below.").font(.caption)
+                } else {
+                    AgentVoiceControls(agentID: selectedAgent)
+                        .id(selectedAgent)
+                        .listRowBackground(Color.clear)
                 }
-                .disabled(!active && selectedAgent.isEmpty && (chatId != nil || voice.backend == .custom))
-                if let error = voice.lastError { Text(error).foregroundStyle(.red) }
-                if let notice = voice.notice { Text(notice).foregroundStyle(.orange) }
-            }
-
-            if !voice.userTranscript.isEmpty {
-                Section("You") { Text(voice.userTranscript) }
-            }
-            if !voice.assistantTranscript.isEmpty {
-                Section("Assistant") { Text(voice.assistantTranscript) }
             }
             if !active {
                 NavigationLink("Agent settings") { WatchAgentSettings() }
@@ -82,6 +68,6 @@ struct WatchAgentConversation: View {
                 }
             }
         }
-        .navigationTitle("Live Voice")
+        .navigationTitle("Agent voice")
     }
 }

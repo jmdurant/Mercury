@@ -29,6 +29,7 @@ struct ClawWatchApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .modifier(DeviceActionPrompts())
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active, OpenClawNodeService.shared.isAutoConnect {
                         OpenClawNodeService.shared.start()

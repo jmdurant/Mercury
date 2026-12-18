@@ -1,4 +1,5 @@
 import Foundation
+import AgentCore
 import SkipFuse
 import SwiftUI
 
@@ -32,9 +33,23 @@ let logger: Logger = Logger(subsystem: "com.doctordurant.agentondemand.android",
         }
     }
 
+    /* SKIP @bridge */public func openDestination(_ destination: String) {
+        Task { @MainActor in
+            let model = AppViewModel.shared
+            if destination == "voice" {
+                model.selectedTab = "voice"
+            } else if let chat = Int64(destination) {
+                model.selectedTab = "chats"
+                model.pendingChat = chat
+                model.routeToChat()
+            }
+        }
+    }
+
     /* SKIP @bridge */public func onResume() {
         logger.debug("AgentOnDemand Android onResume")
         Task { @MainActor in
+            AppViewModel.shared.actionReview.foreground = true
             if AppViewModel.shared.isAutoConnect,
                (AppViewModel.shared.nodeStatus == .idle || AppViewModel.shared.nodeStatus == .error),
                (!AppViewModel.shared.gatewayURL.isEmpty || !AppViewModel.shared.remoteURL.isEmpty) {
@@ -45,6 +60,12 @@ let logger: Logger = Logger(subsystem: "com.doctordurant.agentondemand.android",
 
     /* SKIP @bridge */public func onPause() {
         logger.debug("AgentOnDemand Android onPause")
+        Task { @MainActor in
+            AppViewModel.shared.actionReview.foreground = false
+            AppViewModel.shared.finishNote(send: false)
+            PlatformTelegram.stopPlaying()
+            AppViewModel.shared.releaseHold()
+        }
     }
 
     /* SKIP @bridge */public func onStop() {

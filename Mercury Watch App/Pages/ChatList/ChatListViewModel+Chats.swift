@@ -81,7 +81,7 @@ extension ChatListViewModel {
         let isMuted = chat.notificationSettings.muteFor != 0
         
         var messageStyle: ChatCellModel.MessageStyle? = nil
-        if let message = chat.lastMessage?.description {
+        if !isSecret, chat.lastMessage?.hidesPreview != true, let message = chat.lastMessage?.description {
             messageStyle = .message(message)
         }
         

@@ -14,6 +14,8 @@ class NewChatViewModel {
     var contacts: [ContactItem] = []
     var isLoading: Bool = true
     var searchQuery: String = ""
+    var creating = false
+    var failed = false
 
     private let logger = LoggerService(NewChatViewModel.self)
 
@@ -24,7 +26,7 @@ class NewChatViewModel {
         let statusText: String
     }
 
-    func loadContacts() {
+    func loadContacts(secret: Bool) {
         isLoading = true
         Task.detached(priority: .high) {
             do {
@@ -33,11 +35,15 @@ class NewChatViewModel {
                     query: ""
                 ) else { return }
 
+                let me = try await TDLibManager.shared.client?.getMe()
                 var items: [ContactItem] = []
                 for userId in result.userIds {
                     guard let user = try await TDLibManager.shared.client?.getUser(userId: userId)
                     else { continue }
 
+                    if secret {
+                        guard let me, me.id != user.id, case .userTypeRegular = user.type else { continue }
+                    }
                     items.append(ContactItem(
                         id: user.id,
                         name: user.fullName,
@@ -67,7 +73,10 @@ class NewChatViewModel {
     }
 
     func openChat(with contact: ContactItem, secret: Bool = false, completion: @escaping (Int64) -> Void) {
-        Task.detached {
+        guard !creating else { return }
+        creating = true
+        Task { @MainActor in
+            defer { creating = false }
             do {
                 let chatId: Int64?
 
@@ -75,7 +84,7 @@ class NewChatViewModel {
                     let secretChat = try await TDLibManager.shared.client?.createNewSecretChat(
                         userId: contact.id
                     )
-                    chatId = secretChat?.id
+                    chatId = secretChat?.isSecretConversation == true ? secretChat?.id : nil
                 } else {
                     let chat = try await TDLibManager.shared.client?.createPrivateChat(
                         force: false,
@@ -84,13 +93,13 @@ class NewChatViewModel {
                     chatId = chat?.id
                 }
 
-                guard let chatId else { return }
+                guard let chatId else { failed = true; return }
 
                 await MainActor.run {
                     completion(chatId)
                 }
             } catch {
-                self.logger.log(error, level: .error)
+                failed = true
             }
         }
     }

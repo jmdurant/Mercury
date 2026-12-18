@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 @main
@@ -144,6 +145,22 @@ struct AgentRegression {
         let challenge: [String: Any] = ["type": "event", "event": "connect.challenge", "payload": ["nonce": "test"]]
         first.frame(challenge)
         let nodeParams = first.sent.last!["params"] as! [String: Any]
+        let clientMetadata = nodeParams["client"] as! [String: Any]
+        check(clientMetadata["id"] as? String == "openclaw-ios" &&
+              clientMetadata["deviceFamily"] as? String == "iPhone" &&
+              clientMetadata["platform"] as? String == "ios", "Use mobile pairing metadata for an iPhone")
+        let device = nodeParams["device"] as! [String: Any]
+        func unbase64(_ value: String) -> Data {
+            var b64 = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            while !b64.count.isMultiple(of: 4) { b64 += "=" }
+            return Data(base64Encoded: b64)!
+        }
+        let proof = ["v3", device["id"] as! String, "openclaw-ios", "node", "node", "",
+                     String(device["signedAt"] as! Int64), "setup", "test", "ios", "iphone"].joined(separator: "|")
+        let key = try! Curve25519.Signing.PublicKey(rawRepresentation: unbase64(device["publicKey"] as! String))
+        check(key.isValidSignature(unbase64(device["signature"] as! String), for: Data(proof.utf8)),
+              "Pairing signature must cover normalized metadata")
+        print("PASS: iPhone mobile pairing metadata and normalized signature")
         check((nodeParams["auth"] as? [String: String])?["bootstrapToken"] == "setup", "Use setup grant")
         first.frame(["type": "res", "id": "connect", "ok": true, "payload": [
             "auth": ["deviceToken": "node-only", "role": "node",
@@ -205,7 +222,60 @@ struct AgentRegression {
         check(denied["payloadJSON"] == nil, "Failure must not carry a success payload")
         check(StatusDataService.calls.isEmpty, "Denied node request touched sensors")
 
+        let info = await invoke(original, "device.info")
+        let details = try! JSONDecoder().decode([String: String].self, from: Data((info["payloadJSON"] as! String).utf8))
+        check(original.sent.last?["method"] as? String == "node.invoke.result", "Reply through the gateway node")
+        check(details["platform"] == "ios" && details["app"] == "AgentOnDemand" &&
+              details["session"] == AutoResponderStore.sessionId && details.count == 3,
+              "Basic device info should not include sensor data")
+        check(StatusDataService.calls.isEmpty, "Basic info must not query sensors")
+        print("PASS: iPhone device.info over node.invoke with health access disabled")
+
         consent(true)
+        let review = DeviceActionReview.shared
+        let link = #"{"url":"https://example.org/a"}"#
+        let automatic = await invoke(original, "url.open", paramsJSON: link)
+        check(automatic["ok"] as? Bool == true && review.pending == nil, "Default gateway actions run without prompting")
+        check(SystemActionService.performed.map(\.kind) == [.link], "Perform the automatic action exactly once")
+        SystemActionService.performed.removeAll()
+        review.setMode(.disabled, for: .link)
+        let off = await invoke(original, "url.open", paramsJSON: link)
+        check((off["error"] as? [String: String])?["code"] == "PERMISSION_DENIED", "Disabled links stay blocked")
+        review.foreground = true
+        AutoResponderStore.setConsent(.location, false)
+        let route = await invoke(original, "maps.navigate", paramsJSON: #"{"destination":"Station"}"#)
+        check((route["error"] as? [String: String])?["code"] == "PERMISSION_DENIED", "Directions require location consent")
+        AutoResponderStore.setConsent(.location, true)
+        review.setMode(.ask, for: .link)
+        await invoke(original, "url.open", paramsJSON: link)
+        check(review.pending?.action.value == "https://example.org/a", "Preview the requested link")
+        check(SystemActionService.performed.isEmpty, "No side effect before approval")
+        review.answer(review.pending!.id, allow: true)
+        await pause()
+        check(SystemActionService.performed.count == 1 && review.pending == nil, "Allow exactly one handoff")
+        let approved = original.sent.last?["params"] as? [String: Any]
+        check(approved?["ok"] as? Bool == true, "Approved action should succeed")
+        await invoke(original, "url.open", paramsJSON: link)
+        review.answer(review.pending!.id, allow: false)
+        await pause()
+        let declined = original.sent.last?["params"] as? [String: Any]
+        check((declined?["error"] as? [String: String])?["code"] == "USER_DENIED", "Report declined requests")
+        check(SystemActionService.performed.count == 1, "Declining must not execute the request")
+        review.shortcutName = "Lights"
+        let mismatch = await invoke(original, "shortcuts.run", paramsJSON: #"{"name":"Another"}"#)
+        check((mismatch["error"] as? [String: String])?["code"] == "PERMISSION_DENIED", "Only allow the saved Shortcut")
+        let extra = await invoke(original, "shortcuts.run", paramsJSON: #"{"name":"Lights","input":"data"}"#)
+        check((extra["error"] as? [String: String])?["code"] == "INVALID_PARAMS", "No Shortcut arguments")
+        review.setMode(.ask, for: .reminder)
+        await invoke(original, "reminders.add", paramsJSON: #"{"title":"Pack bag"}"#)
+        check(review.pending?.action.kind == .reminder, "Review new reminders on the phone")
+        AutoResponderStore.setConsent(.calendar, false)
+        review.answer(review.pending!.id, allow: true)
+        await pause()
+        check(SystemActionService.performed.count == 1, "Recheck consent before saving the reminder")
+        AutoResponderStore.setConsent(.calendar, true)
+        print("PASS: iPhone automatic, disabled and one-time approval modes, consent and decline over node.invoke")
+
         let success = await invoke(original, "battery.get")
         check(success["ok"] as? Bool == true && success["payloadJSON"] != nil, "Successful node result")
         StatusDataService.unavailable.insert("getCurrentHeartRate")
@@ -217,7 +287,11 @@ struct AgentRegression {
         check((bad["error"] as? [String: String])?["code"] == "INVALID_PARAMS", "Invalid params must fail")
         check(AgentAlertService.count == 0, "Malformed params must not trigger the action")
 
+        await invoke(original, "url.open", paramsJSON: link)
+        check(review.pending != nil, "Pending action before disconnect")
         original.onClose?("network lost")
+        await pause()
+        check(review.pending == nil && SystemActionService.performed.count == 1, "Cancel pending actions on disconnect")
         check(node.status == .error && original.closed, "Lost connection must close and enter retry state")
         let reconnected = await waitUntil(timeout: 3) {
             WSClient.instances.last! !== original && node.status == .connecting

@@ -40,7 +40,7 @@ public final class OpenClawChat {
             fail("Choose a valid gateway agent ID.")
             return
         }
-        sessionKey = (id.isEmpty ? "" : "agent:\(id):") + "agentondemand-chat"
+        sessionKey = OpenClawVoiceRouting.conversationKey(agentID: id)
         canWrite = writable
         self.client = client
         client.onClose = { [weak self, weak client] reason in
@@ -122,6 +122,13 @@ public final class OpenClawChat {
             return
         }
         client?.sendText(String(decoding: data, as: UTF8.self))
+    }
+
+    /// Reload the gateway's saved turns when returning from voice. Never
+    /// interrupt an in-flight text response or overwrite a different agent.
+    public func refreshAfterVoice(agentID: String) {
+        guard ready, !waiting, sessionKey == OpenClawVoiceRouting.conversationKey(agentID: agentID) else { return }
+        history()
     }
 
     private func history() {

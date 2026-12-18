@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		130077BBBA01010000ABC201 /* TelegramPushPrivacy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130077BBBA01010000ABC200 /* TelegramPushPrivacy.swift */; };
 		4A4743F22BF796DF00264855 /* Color+.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A4743F12BF796DF00264855 /* Color+.swift */; };
 		4AE620222C09C6CF00722512 /* FormattedText+.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AE620212C09C6CF00722512 /* FormattedText+.swift */; };
 		4AF90D692BEE65BA00435355 /* Date+.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AF90D682BEE65BA00435355 /* Date+.swift */; };
@@ -278,6 +279,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		130077BBBA01010000ABC200 /* TelegramPushPrivacy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Packages/AgentCore/Sources/AgentCore/TelegramPushPrivacy.swift"; sourceTree = SOURCE_ROOT; };
 		4A4743F12BF796DF00264855 /* Color+.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Color+.swift"; sourceTree = "<group>"; };
 		4AE620212C09C6CF00722512 /* FormattedText+.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FormattedText+.swift"; sourceTree = "<group>"; };
 		4AF90D682BEE65BA00435355 /* Date+.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Date+.swift"; sourceTree = "<group>"; };
@@ -964,6 +966,7 @@
 			isa = PBXGroup;
 			children = (
 				DDC1E0000000000000000040 /* NotificationService.swift */,
+				130077BBBA01010000ABC200 /* TelegramPushPrivacy.swift */,
 				DDC1E0000000000000000030 /* Info.plist */,
 			);
 			path = "ClawWatch NotificationService";
@@ -1420,6 +1423,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				DDC1E0000000000000000041 /* NotificationService.swift in Sources */,
+				130077BBBA01010000ABC201 /* TelegramPushPrivacy.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

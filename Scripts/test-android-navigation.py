@@ -2,6 +2,7 @@
 import argparse
 import base64
 import json
+import queue
 import re
 import subprocess
 import threading
@@ -12,7 +13,18 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--serial", required=True)
 parser.add_argument("--gateway", action="store_true",
                     help="Pair a fresh install to a local fixture and test chat. Requires Python websockets >= 13.")
+parser.add_argument("--voice", action="store_true",
+                    help="Exercise inline voice with --gateway and a mic-enabled, silent test emulator.")
+parser.add_argument("--actions", action="store_true",
+                    help="Test action defaults, permission modes, validation and approval prompts with --gateway.")
+parser.add_argument("--wear", action="store_true", help="Check a standalone round Wear OS emulator with --gateway.")
 args = parser.parse_args()
+if args.wear and (not args.gateway or args.actions):
+    parser.error("--wear uses --gateway without --actions")
+if args.actions and not args.gateway:
+    parser.error("--actions requires --gateway")
+if args.voice and not args.gateway:
+    parser.error("--voice requires --gateway")
 serial = args.serial
 if not re.fullmatch(r"emulator-\d+", serial):
     parser.error("Use a disposable Android emulator")
@@ -56,7 +68,7 @@ def launch():
     shell("am", "start", "-W", "-n", package + "/agent.on.demand.android.MainActivity")
     for _ in range(4):
         nodes = screen()
-        if find(nodes, "Node") is not None:
+        if find(nodes, "OpenClaw") is not None:
             return nodes
     raise AssertionError("App did not finish launching")
 
@@ -76,6 +88,21 @@ def gateway_test(nodes):
     history = [{"role": "assistant", "content": "Welcome to Studio"}]
     key = "agent:studio:agentondemand-chat"
     node_logins = []
+    sessions = []
+    frames = []
+    closed = threading.Event()
+    received_info = threading.Event()
+    node_sockets = []
+    results = queue.Queue()
+
+    def request_action(identifier, command, timeout_ms=25000, **params):
+        request = dict(id=identifier, nodeId="test-node", command=command,
+                       timeoutMs=timeout_ms, paramsJSON=json.dumps(params))
+        node_sockets[-1].send(json.dumps(dict(type="event", event="node.invoke.request", payload=request)))
+
+    def expect_failure(identifier, code):
+        result = results.get(timeout=5)
+        assert result["id"] == identifier and not result["ok"] and result["error"]["code"] == code, result
 
     def gateway(ws):
         ws.send(json.dumps(dict(type="event", event="connect.challenge", payload=dict(nonce="fixture"))))
@@ -90,12 +117,36 @@ def gateway_test(nodes):
                         node_logins.append(params["auth"])
                         if "bootstrapToken" in params["auth"]:
                             auth["deviceTokens"] = [dict(role="operator", deviceToken="fixture-operator",
-                                                         scopes=["operator.read", "operator.write"])]
+                                                         scopes=["operator.read", "operator.write", "operator.talk"])]
                     else:
                         assert params["auth"] == {"deviceToken": "fixture-operator"}
                     payload = dict(type="hello-ok", protocol=4, auth=auth)
                 elif method == "agents.list":
-                    payload = dict(defaultId="studio", agents=[dict(id="studio", name="Studio")])
+                    payload = dict(defaultId="home", agents=[dict(id="home", name="Home"), dict(id="studio", name="Studio")])
+                elif method == "node.invoke.result":
+                    if params["id"] == "device-check":
+                        assert params["ok"]
+                        info = json.loads(params["payloadJSON"])
+                        assert set(info) == {"platform", "app", "model", "session"}
+                        assert info["platform"] == "android" and info["app"] == "AgentOnDemand"
+                        received_info.set()
+                    else:
+                        results.put(params)
+                    payload = {}
+                elif method == "talk.session.create":
+                    assert args.voice and params["sessionKey"] == key
+                    sessions.append(key)
+                    closed.clear()
+                    payload = dict(sessionId="fixture-voice", model="gpt-live-1", provider="openai",
+                                   audio=dict(inputEncoding="pcm16", inputSampleRateHz=24000,
+                                              outputEncoding="pcm16", outputSampleRateHz=24000))
+                elif method == "talk.session.appendAudio":
+                    assert params["sessionId"] == "fixture-voice"
+                    frames.append(len(base64.b64decode(params["audioBase64"])))
+                    payload = {}
+                elif method == "talk.session.close":
+                    closed.set()
+                    payload = {}
                 elif method == "chat.history":
                     assert params["sessionKey"] == key
                     payload = dict(sessionId="fixture", messages=history)
@@ -107,12 +158,59 @@ def gateway_test(nodes):
                 else:
                     raise AssertionError(method)
                 ws.send(json.dumps(dict(type="res", id=frame["id"], ok=True, payload=payload)))
+                if method == "connect" and params["role"] == "node":
+                    if args.actions:
+                        assert {"url.open", "maps.navigate", "workout.get", "weather.get",
+                                "reminders.add", "app.launch"} <= set(params["commands"])
+                        assert "shortcuts.run" not in params["commands"]
+                        node_sockets.append(ws)
+                    request = dict(id="device-check", nodeId="test-node", command="device.info")
+                    ws.send(json.dumps(dict(type="event", event="node.invoke.request", payload=request)))
+                if method == "talk.session.create":
+                    ws.send(json.dumps(dict(type="event", event="talk.event",
+                                            payload=dict(type="ready", relaySessionId="fixture-voice"))))
                 if method == "chat.send":
                     history.append(dict(role="assistant", content="Reply received"))
                     event = dict(state="final", runId=payload["runId"], sessionKey=key, message=history[-1])
                     ws.send(json.dumps(dict(type="event", event="chat", payload=event)))
         except ConnectionClosed:
             pass  # Force-stopping the app interrupts the gateway socket.
+
+    def exercise_voice(nodes):
+        def assert_silent():
+            time.sleep(0.4)
+            count = len(frames)
+            time.sleep(0.5)
+            assert len(frames) == count, "Mic data after release or mute"
+
+        nodes = tap(nodes, "Talk")
+        assert find(nodes, "Listening") is not None and frames, "Talk should capture audio"
+        assert b"AgentVoiceService" in shell("dumpsys", "activity", "services", package)
+        nodes = tap(nodes, "Mute")
+        assert find(nodes, "Mic off" if args.wear else "Muted") is not None
+        assert_silent()
+        nodes = tap(nodes, "Unmute")
+        assert find(nodes, "Listening") is not None
+        nodes = tap(nodes, "End")
+        assert closed.wait(3)
+        for attempt in range(2):
+            node = find(nodes, "Hold to talk")
+            x, y, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
+            point = ((x + right) // 2, (y + bottom) // 2)
+            count = len(frames)
+            shell("input", "swipe", *point, *point, 1600)
+            nodes = screen()
+            assert find(nodes, "Mic off") is not None and len(frames) > count, (
+                attempt, len(sessions), len(frames) - count, [n.get("text") for n in nodes if n.get("text")])
+            assert frames[-1] == 38400
+            assert_silent()
+        assert len(sessions) == 2, "Second hold should reuse the relay"
+        if args.wear:
+            shell("input", "swipe", width // 2, height * 3 // 4, width // 2, height // 3, 300)
+            nodes = screen()
+        nodes = tap(nodes, "End")
+        assert closed.wait(3)
+        return nodes
 
     def studio(nodes):
         for _ in range(3):
@@ -121,10 +219,31 @@ def gateway_test(nodes):
             shell("input", "swipe", width // 2, height // 4, width // 2, height * 3 // 4, 380)
             nodes = screen()
         nodes = tap(nodes, "Studio")
-        assert find(nodes, "Welcome to Studio") is not None
+        if args.wear:
+            assert find(nodes, "Hold to talk") is not None and find(nodes, "Talk") is not None
+            if args.voice and not sessions:
+                nodes = exercise_voice(nodes)
+                print("PASS standalone Wear OS Talk, mute, hold, release, reuse and end")
+            nodes = tap(nodes, "Chat")
+        assert find(nodes, "Welcome to Studio") is not None or (args.wear and len(history) == 3)
         return nodes
 
-    assert find(nodes, "Connect as Node") is not None and find(nodes, "Idle") is not None, "Use a fresh install"
+    if args.wear:
+        nodes = tap(nodes, "Gateway setup")
+    else:
+        assert find(nodes, "Connect as Node") is not None and find(nodes, "Idle") is not None, "Use a fresh install"
+    if args.actions:
+        nodes = tap(nodes, "Settings")
+        assert sum(n.get("text") == "Allow automatically" for n in nodes) >= 2, "Expected automatic defaults"
+        for title, mode in [("Open web link", "Ask every time"), ("Open directions", "Disabled")]:
+            label = find(nodes, title)
+            assert label is not None, [n.get("text") for n in nodes if n.get("text")]
+            _, y, _, bottom = map(int, re.findall(r"\d+", label.get("bounds")))
+            shell("input", "tap", width * 3 // 4, (y + bottom) // 2)
+            nodes = tap(screen(), mode)
+            assert find(nodes, mode) is not None
+        print("PASS automatic app action defaults and individual settings")
+        nodes = tap(nodes, "OpenClaw")
     reverse = ["adb", "-s", serial, "reverse"]
     with serve(gateway, "127.0.0.1", 0) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -133,11 +252,67 @@ def gateway_test(nodes):
         try:
             setup = dict(url=f"ws://127.0.0.1:{device_port}", bootstrapToken="fixture")
             code = base64.urlsafe_b64encode(json.dumps(setup).encode()).decode().rstrip("=")
-            nodes = enter(nodes, "Or paste setup code", code)
-            nodes = studio(tap(nodes, "Apply Setup Code"))
+            nodes = enter(nodes, "Setup code" if args.wear else "Or paste setup code", code)
+            nodes = studio(tap(nodes, "Apply code" if args.wear else "Apply Setup Code"))
+            assert received_info.wait(3), "No device.info response over node.invoke"
+            print("PASS Android device.info over node.invoke")
+            if not args.wear:
+                privacy = tap(nodes, "Saved chat")
+                assert find(privacy, "Chat privacy") is not None
+                assert any("Incognito" in n.get("text", "") for n in privacy)
+                assert find(privacy, "Open Control UI") is None, "No browser handoff for a cleartext gateway"
+                nodes = tap(privacy, "Close")
+                assert find(nodes, "Welcome to Studio") is not None
+                print("PASS saved chat privacy notice and cleartext gateway restriction")
+            if args.actions:
+                request_action("weather", "weather.get")
+                expect_failure("weather", "PERMISSION_DENIED")
+                request_action("unselected", "app.launch", package="com.example.unselected")
+                expect_failure("unselected", "PERMISSION_DENIED")
+                request_action("add", "reminders.add", title="Fixture reminder")
+                added = results.get(timeout=5)
+                assert added["id"] == "add" and added["ok"], added
+                print("PASS opt-in weather, selected app restriction and automatic local reminder")
+                request_action("off", "maps.navigate", destination="Union Station")
+                expect_failure("off", "PERMISSION_DENIED")
+                request_action("invalid", "url.open", url="tel:000")
+                expect_failure("invalid", "INVALID_PARAMS")
+                request_action("preview", "url.open", url="https://example.org/preview")
+                nodes = screen()
+                assert find(nodes, "Allow once") is not None and results.empty(), (
+                    [n.get("text") for n in nodes if n.get("text")], list(results.queue))
+                assert any("https://example.org/preview" in n.get("text", "") for n in nodes)
+                request_action("busy", "url.open", url="https://example.org/second")
+                expect_failure("busy", "BUSY")
+                nodes = tap(nodes, "Decline")
+                expect_failure("preview", "USER_DENIED")
+                print("PASS Android action permissions, link validation, preview and decline")
+            if not args.wear:
+                assert find(nodes, "Talk") is not None and find(nodes, "Hold to talk") is not None
             nodes = enter(nodes, "Message", "Hello")
-            assert find(tap(nodes, "Send"), "Reply received") is not None
+            nodes = tap(nodes, "Send")
+            assert find(nodes, "Reply received") is not None
+            if args.voice and not args.wear:
+                exercise_voice(nodes)
+                print("PASS in-chat Talk, mute, hold, release, reuse and end")
             assert find(studio(launch()), "Reply received") is not None
+            if args.actions:
+                request_action("still-off", "maps.navigate", destination="Union Station")
+                expect_failure("still-off", "PERMISSION_DENIED")
+                request_action("persisted", "url.open", url="https://example.org/")
+                nodes = screen()
+                assert find(nodes, "Allow once") is not None, (
+                    "No prompt after cold launch", [n.get("text") for n in nodes if n.get("text")], list(results.queue))
+                shell("input", "keyevent", "KEYCODE_BACK")
+                expect_failure("persisted", "USER_DENIED")
+                request_action("expire", "url.open", timeout_ms=350, url="https://example.org/timeout")
+                expect_failure("expire", "APPROVAL_TIMEOUT")
+                assert find(screen(), "Allow once") is None
+                request_action("background", "url.open", url="https://example.org/background")
+                assert find(screen(), "Allow once") is not None
+                shell("input", "keyevent", "KEYCODE_HOME")
+                expect_failure("background", "FOREGROUND_REQUIRED")
+                print("PASS saved modes, Back dismissal, timeout and background cancellation")
             assert node_logins == [{"bootstrapToken": "fixture"}, {"deviceToken": "fixture-node"}]
             assert len(history) == 3
             print("PASS gateway pairing, direct chat, saved grants and history after cold launch")
@@ -148,13 +323,13 @@ def gateway_test(nodes):
 
 
 nodes = launch()
-assert find(nodes, "Scan Setup QR") is not None, "Gateway setup should open first"
+assert find(nodes, "Gateway setup" if args.wear else "Scan Setup QR") is not None, "Gateway setup should open first"
 assert find(nodes, "missing icon") is None, "Use icons supported by Skip on the gateway screen"
 width, height = map(int, re.findall(rb"(\d+)x(\d+)", shell("wm", "size"))[-1])
 if args.gateway:
     gateway_test(nodes)
     raise SystemExit(0)
-for tab, title in [("Voice", "Live Voice"), ("Node", "OpenClaw Node"),
+for tab, title in [("Voice", "Live Voice"), ("OpenClaw", "OpenClaw Node"),
                    ("Telegram", "Sign in to Telegram"), ("Settings", "Agent May Access")]:
     nodes = tap(nodes, tab)
     assert find(nodes, title) is not None, f"{tab} did not show {title}"
@@ -167,8 +342,17 @@ for _ in range(6):
     nodes = screen()
 nodes = tap(nodes, "Review health access")
 summary = "\n".join(n.get("text", "") for n in nodes)
-for name in ["Heart rate", "Steps", "Sleep"]:
+for name in ["Heart rate", "Steps", "Sleep", "Workouts"]:
     assert name + " — Not allowed" in summary, "Use a Health Connect emulator with all access denied"
 assert find(nodes, "Choose access") is not None
 tap(nodes, "Close")
 print("PASS Health Connect denied access summary")
+
+# The home widget and Quick Settings tile use the same explicit launch intent.
+shell("am", "force-stop", package)
+shell("am", "start", "-W", "-a", "agent.on.demand.android.OPEN_VOICE",
+      "-n", package + "/agent.on.demand.android.MainActivity")
+nodes = screen()
+assert find(nodes, "Live Voice") is not None
+assert b"AgentVoiceService" not in shell("dumpsys", "activity", "services", package)
+print("PASS voice shortcut opens controls without starting the microphone service")

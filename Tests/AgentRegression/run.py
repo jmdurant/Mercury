@@ -65,6 +65,7 @@ final class WatchBridge {
     store = source("Mercury Watch App/Utils/Services/AutoResponderStore.swift").replace("import AgentCore\n", "")
 
     voice = source("ClawWatch iOS/LiveVoiceService.swift")
+    talk_model = "    enum TalkModel:" + section(voice, "    enum TalkModel:", "    static let shared = LiveVoiceService()")
     lifecycle = "    func start(agentId: String? = nil) {" + section(
         voice, "    func start(agentId: String? = nil) {", "    // MARK: - Push to Talk hooks")
     ptt = "    func pttConnect(agentId: String?) {" + section(
@@ -79,11 +80,11 @@ final class WatchBridge {
 final class VoiceHarness {
     enum State { case idle, connecting, live, error }
     enum Backend { case custom, openClaw }
-    enum Model { case gateway; var modelID: String? { nil } }
+""" + talk_model + """
     var state: State = .idle
     var backend: Backend = .custom
     var sessionBackend: Backend = .custom
-    var talkModel: Model = .gateway
+    var talkModel: TalkModel = .gateway
     var lastError: String?
     var notice: String?
     var userTranscript = ""
@@ -150,6 +151,8 @@ enum StatusDataService {
     executable = tmp / ("AgentRegression_" + uuid.uuid4().hex)
     compile_swift([
         ROOT / "Packages/AgentCore/Sources/AgentCore/AgentTrustPolicy.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/DeviceAction.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/ChatPrivacy.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawProtocol.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawChat.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawTalkRelay.swift",

@@ -61,7 +61,26 @@ public enum OpenClawNetworkPolicy {
     }
 }
 
+/// Only an explicit press or unmuted hands-free call can forward mic samples.
+public enum ConversationInput {
+    case handsFree, muted, held, released
+
+    public var captures: Bool { self == .handsFree || self == .held }
+    public var pushToTalk: Bool { self == .held || self == .released }
+
+    /// Realtime providers detect the end of a turn from PCM silence. Finish the
+    /// turn without keeping the microphone open while waiting for the response.
+    public static func silence(sampleRate: Int) -> Data {
+        Data(count: sampleRate * 2 * 4 / 5) // 800 ms, mono PCM16
+    }
+}
+
 public enum OpenClawVoiceRouting {
+    public static func conversationKey(agentID: String) -> String {
+        let id = agentID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return (id.isEmpty ? "" : "agent:\(id):") + "agentondemand-chat"
+    }
+
     /// Default custom voice server port on a shared gateway host.
     public static let defaultVoicePort = 8795
 

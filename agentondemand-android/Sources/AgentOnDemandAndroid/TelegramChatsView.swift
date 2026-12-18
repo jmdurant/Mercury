@@ -8,7 +8,7 @@ struct TelegramChatsTab: View {
     @State var passwordInput = ""
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $model.telegramPath) {
             Group {
                 switch model.telegramAuthState {
                 case .ready:
@@ -88,8 +88,10 @@ struct TelegramChatsTab: View {
                         Button(model.pinnedChatIds.contains(row.id) ? "Unpin" : "Pin") {
                             model.togglePinChat(row.id)
                         }
-                        Button(model.assistantChatIds.contains(row.id) ? "Remove Agent Label" : "Mark as Agent") {
-                            model.toggleAssistantChat(row.id)
+                        if !row.secret {
+                            Button(model.assistantChatIds.contains(row.id) ? "Remove Agent Label" : "Mark as Agent") {
+                                model.toggleAssistantChat(row.id)
+                            }
                         }
                     }
                 }
@@ -110,7 +112,7 @@ struct TelegramChatsTab: View {
                 )
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Text(row.title).font(.headline).lineLimit(1)
+                    Text(row.displayTitle).font(.headline).lineLimit(1)
                     if isAgent {
                         Text("AI")
                             .font(.caption2.bold())
@@ -199,11 +201,9 @@ struct TelegramChatDetailView: View {
     @State var model = AppViewModel.shared
     @State var draft = ""
 
-    private var isAgentChat: Bool {
-        let normTitle = OpenClawVoiceRouting.normalizeName(chat.title)
-        return model.assistantChatIds.contains(chat.id)
-            || model.agents.contains(where: { OpenClawVoiceRouting.normalizeName($0.name) == normTitle })
-    }
+    @State var showOptions = false
+
+    private var linkedAgent: String? { model.voiceAgent(for: chat) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -214,8 +214,15 @@ struct TelegramChatDetailView: View {
                             HStack {
                                 if msg.isOutgoing { Spacer(minLength: 44) }
                                 VStack(alignment: msg.isOutgoing ? .trailing : .leading, spacing: 4) {
-                                    Text(msg.text)
-                                        .font(.body)
+                                    if msg.kind == "photo", let file = msg.fileId {
+                                        TelegramPhoto(fileID: file).id(file)
+                                    } else if msg.kind == "voice" {
+                                        voiceButton(msg)
+                                    }
+                                    if !msg.text.isEmpty {
+                                        Text(msg.text).font(.body)
+                                    }
+                                    if msg.failed == true { Text("Not delivered").font(.caption.bold()) }
                                     Text(formatTime(msg.date))
                                         .font(.caption2)
                                         .opacity(0.7)
@@ -239,42 +246,87 @@ struct TelegramChatDetailView: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                TextField("Message", text: $draft)
-                    .textFieldStyle(.roundedBorder)
-                Button {
-                    let text = draft
-                    draft = ""
-                    model.sendTelegramMessage(text, to: chat.id)
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.title2)
-                }
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if let error = model.telegramError {
+                HStack {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                    Spacer()
+                    Button("Dismiss") { model.telegramError = nil }
+                }.padding(.horizontal)
             }
-            .padding(10)
+            if let id = linkedAgent, model.recordingChat == nil {
+                AgentVoiceControls(agentID: id, linkedName: model.agents.first { $0.id == id }?.name ?? id)
+                    .id(id)
+            }
+            if chat.secret && model.state(for: chat) != "ready" {
+                Text(model.state(for: chat) == "closed" ? "Secret Chat closed" : "Waiting for key exchange…")
+                    .font(.caption).padding()
+            } else { composer.padding(10) }
         }
-        .navigationTitle(chat.title)
+        .navigationTitle(chat.displayTitle)
         .toolbar {
             ToolbarItem(placement: .automatic) {
-                HStack(spacing: 12) {
-                    if isAgentChat {
-                        Button {
-                            model.startLiveVoiceForChat(chat)
-                        } label: {
-                            Image(systemName: "waveform")
-                        }
-                    }
-                    Button {
-                        model.toggleAssistantChat(chat.id)
-                    } label: {
-                        Image(systemName: model.assistantChatIds.contains(chat.id) ? "sparkles" : "person")
-                    }
-                }
+                Button("Chat settings") { showOptions = true }
+                    .disabled(model.recordingChat != nil)
             }
+        }
+        .sheet(isPresented: $showOptions) {
+            TelegramChatSettings(chat: chat, presented: $showOptions)
         }
         .onAppear { model.openTelegramChat(chat.id) }
         .onDisappear { model.closeTelegramChat() }
+    }
+
+    private func voiceButton(_ row: TelegramMessageRow) -> some View {
+        let seconds = row.duration ?? 0
+        let active = model.playingNote == row.playbackKey
+        return Button {
+            model.playNote(row)
+        } label: {
+            HStack {
+                Image(systemName: active ? "xmark" : "play.fill")
+                Text(active ? "Stop" : "Play voice note")
+                Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(model.callActive || model.recordingChat != nil)
+    }
+
+    @ViewBuilder private var composer: some View {
+        if model.recordingChat == chat.id {
+            HStack {
+                Button("Cancel") { model.finishNote(send: false) }
+                Spacer()
+                if chat.canStartSecret {
+                    Button("Send once") { model.finishNote(send: true, once: true) }
+                } else { Text("Recording").foregroundStyle(.red) }
+                Spacer()
+                Button("Send voice") { model.finishNote(send: true) }.buttonStyle(.borderedProminent)
+            }
+        } else {
+            HStack(spacing: 8) {
+                Button { PlatformTelegram.choosePhoto(chat) } label: {
+                    Text("Photo").frame(minHeight: 44)
+                }.accessibilityLabel("Send photo")
+                TextField(linkedAgent == nil ? "Message" : "Telegram message", text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button { model.recordNote(chat: chat.id) } label: {
+                        Text("Record").frame(minHeight: 44)
+                    }
+                    .disabled(model.callActive)
+                    .accessibilityLabel("Record voice note")
+                } else {
+                    Button {
+                        model.sendTelegramMessage(draft, to: chat.id)
+                        draft = ""
+                    } label: {
+                        Image(systemName: "paperplane.fill").font(.title2).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Send Telegram message")
+                }
+            }
+        }
     }
 
     private func formatTime(_ unixSeconds: Int) -> String {
@@ -283,5 +335,150 @@ struct TelegramChatDetailView: View {
         fmt.timeStyle = .short
         fmt.dateStyle = .none
         return fmt.string(from: date)
+    }
+}
+
+struct TelegramPhoto: View {
+    let fileID: Int
+    @State var file: URL?
+    @State var failed = false
+    @State var expanded = false
+
+    var body: some View {
+        Group {
+            if let file {
+                AsyncImage(url: file) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().scaledToFit().frame(maxWidth: 260, maxHeight: 260)
+                            .cornerRadius(8).onTapGesture { expanded = true }
+                    case .failure: Button("Retry photo") { load() }
+                    default: ProgressView()
+                    }
+                }
+            } else if failed {
+                Button("Retry photo") { load() }
+            } else {
+                ProgressView().frame(width: 130, height: 90)
+            }
+        }
+        .onAppear { if file == nil && !failed { load() } }
+        .sheet(isPresented: $expanded) {
+            VStack {
+                Button("Close") { expanded = false }
+                AsyncImage(url: file) { image in image.resizable().scaledToFit() }
+                    placeholder: { ProgressView() }
+            }
+        }
+    }
+
+    private func load() {
+        file = nil
+        failed = false
+        PlatformTelegram.fetchFile(fileID) { path in
+            Task { @MainActor in
+                if path.isEmpty { failed = true }
+                else { file = URL(fileURLWithPath: path) }
+            }
+        }
+    }
+}
+
+struct TelegramChatSettings: View {
+    let chat: TelegramChatRow
+    @Binding var presented: Bool
+    @State var model = AppViewModel.shared
+    @State var agent = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Privacy") { TelegramPrivacyControls(chat: chat) }
+                if !chat.secret {
+                    Section("Voice notes") {
+                        Toggle("Autoplay new voice notes", isOn: Binding(
+                            get: { model.autoplayChats.contains(chat.id) },
+                            set: { model.setAutoplay($0, chat: chat.id) }
+                        ))
+                        Text("Plays new notes from this chat while the app is open. Pauses for live voice and recording.")
+                            .font(.caption)
+                    }
+                    Section("OpenClaw voice") {
+                        Button("Match chat name") { agent = "" }
+                        if !model.agents.isEmpty {
+                            ForEach(model.agents) { item in
+                                Button(item.name) { agent = item.id }
+                            }
+                        }
+                        TextField("Or enter an agent ID", text: $agent)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        Button("Save voice link") {
+                            model.linkAgent(agent, to: chat.id)
+                            presented = false
+                        }.disabled(model.callActive)
+                        Text("Only Talk and Hold to talk use this link. Messages and recordings stay in Telegram.")
+                            .font(.caption)
+                    }
+                    Section("Device access") {
+                        Toggle("Mark as agent", isOn: Binding(
+                            get: { model.assistantChatIds.contains(chat.id) },
+                            set: { enabled in
+                                if enabled != model.assistantChatIds.contains(chat.id) { model.toggleAssistantChat(chat.id) }
+                            }
+                        ))
+                        Text("Allows incoming commands from this chat under your app action and data permissions.")
+                            .font(.caption)
+                    }
+                }
+            }
+            .navigationTitle("Chat settings")
+            .toolbar { ToolbarItem(placement: .automatic) { Button("Done") { presented = false } } }
+        }
+        .onAppear { agent = model.linkedAgents[String(chat.id)] ?? "" }
+    }
+}
+
+struct TelegramPrivacyControls: View {
+    let chat: TelegramChatRow
+    @State var model = AppViewModel.shared
+    @State var choosing = false
+    @State var confirm = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if chat.secret {
+                Text("Secret Chat · End-to-end encrypted on this device").font(.caption)
+                Text("No agents, autoplay or notification previews.").font(.caption)
+            } else if chat.canStartSecret {
+                if let created = model.newSecret, created.source == chat.id {
+                    Text("Secret Chat created. Open the locked chat in Telegram.").font(.caption)
+                } else if confirm {
+                    Text("Start a separate encrypted chat on this device? This conversation stays as it is.").font(.caption)
+                    Button("Start Secret Chat") { confirm = false; model.updatePrivacy(chat, timer: nil) }
+                    Button("Cancel") { confirm = false }
+                } else {
+                    Button("New Secret Chat") { confirm = true }
+                }
+            }
+            if !chat.secret || model.state(for: chat) == "ready" {
+                Button("Disappearing messages") { choosing.toggle() }
+                Text(ChatPrivacy.duration(model.timers[chat.id] ?? chat.timer)).font(.caption.bold())
+                if choosing {
+                    Text(chat.secret ? "New messages expire after reading." : "New messages expire after sending.")
+                        .font(.caption)
+                    ForEach(ChatPrivacy.timers(secret: chat.secret), id: \.self) { seconds in
+                        Button(ChatPrivacy.duration(seconds)) {
+                            choosing = false
+                            model.updatePrivacy(chat, timer: seconds)
+                        }
+                    }
+                }
+            }
+            if model.privacyBusy { ProgressView() }
+            if let error = model.privacyError { Text(error).font(.caption).foregroundStyle(.red) }
+        }
+        .disabled(model.privacyBusy)
+        .onAppear { model.privacyError = nil }
     }
 }

@@ -51,8 +51,7 @@ extension AgentRegression {
         }
         let proof = ["v3", device["id"] as! String, clientInfo["id"] as! String,
                      "ui", "operator", "operator.talk", String(device["signedAt"] as! Int64),
-                     "MASTER_TEST_ONLY", "proof", clientInfo["platform"] as! String,
-                     clientInfo["deviceFamily"] as! String].joined(separator: "|")
+                     "MASTER_TEST_ONLY", "proof", "ios", "iphone"].joined(separator: "|")
         let key = try! Curve25519.Signing.PublicKey(rawRepresentation: decode(device["publicKey"] as! String))
         check(key.isValidSignature(decode(device["signature"] as! String), for: Data(proof.utf8)), "Talk signature covers role, scope, token and challenge")
         check(node.voiceCredential()?.value == "MASTER_TEST_ONLY", "Do not use a node-role device token for Talk")
@@ -182,6 +181,58 @@ extension AgentRegression {
         check(voice.state == .connecting, "Old relay callbacks cannot stop a replacement")
         voice.stop()
         check(next.closed, "Stop before authentication closes immediately")
+        voice.talkModel = .local
+        voice.start(agentId: "assistant")
+        let local = WSClient.instances.last!
+        local.onOpen?()
+        authenticateTalk(local)
+        let connect = local.sent.first { $0["method"] as? String == "connect" }?["params"] as? [String: Any]
+        check(connect?["scopes"] as? [String] == ["operator.talk", "operator.read"], "Local Talk needs chat read access")
+        let create = local.sent.last?["params"] as? [String: Any]
+        check(create?["provider"] as? String == "rc-voice" && create?["model"] == nil, "Use the local voice provider's model")
+        voice.stop()
+        reply(local, method: "talk.session.create", error: "cancelled")
+        check(local.closed, "Cancel pending local session on stop")
+        print("PASS: local Talk uses rc-voice with Talk and read scopes")
+        voice.beginConversation(agentID: "Studio", holding: true)
+        let cancelled = WSClient.instances.last!
+        voice.releaseHold()
+        cancelled.onOpen?()
+        check(voice.state == .idle && cancelled.closed && !voice.hasCaptureTap, "Release cancels a connecting hold")
+        voice.beginConversation(agentID: "Studio", holding: true)
+        let inline = WSClient.instances.last!
+        inline.onOpen?()
+        authenticateTalk(inline)
+        let thread = inline.sent.last?["params"] as? [String: Any]
+        check(thread?["sessionKey"] as? String == "agent:studio:agentondemand-chat", "Use gateway chat context")
+        talkSession(inline)
+        talkEvent(inline, "ready")
+        check(voice.hasCaptureTap && voice.inputMode == .held, "Hold opens microphone")
+        let generation = voice.captureGeneration
+        voice.relay?.appendAudio(Data([1, 0]))
+        reply(inline, method: "talk.session.appendAudio")
+        voice.releaseHold()
+        check(!voice.hasCaptureTap && voice.captureGeneration != generation && voice.engine.running, "Release invalidates mic buffers but keeps playback")
+        check(inline.sent.last?["method"] as? String == "talk.session.appendAudio", "Finish turn for provider speech detection")
+        let tail = inline.sent.last?["params"] as! [String: Any]
+        check(Data(base64Encoded: tail["audioBase64"] as! String) == Data(count: 38400), "Only silence after release")
+        reply(inline, method: "talk.session.appendAudio")
+        let flushed = inline.sent.count
+        voice.beginConversation(agentID: "other", holding: true)
+        check(!voice.hasCaptureTap, "A second agent cannot take over the active session")
+        voice.beginConversation(agentID: "Studio", holding: true)
+        check(voice.hasCaptureTap && WSClient.instances.last === inline, "Next press reuses this conversation")
+        voice.releaseHold()
+        check(inline.sent.count == flushed, "Empty presses must not enqueue extra silence")
+        voice.beginConversation(agentID: "Studio", holding: false)
+        voice.toggleMute()
+        check(!voice.hasCaptureTap && voice.inputMode == .muted, "Hands-free mute detaches input")
+        voice.toggleMute()
+        check(voice.hasCaptureTap && voice.inputMode == .handsFree, "Unmute restores hands-free")
+        voice.stop()
+        reply(inline, method: "talk.session.close", payload: ["ok": true])
+        check(!voice.engine.running && voice.conversationAgentID == nil, "End releases conversation")
+        print("PASS: inline Talk, scoped history, hold cancellation, release, resume, mute and cleanup")
         voice.microphoneAllowed = false
         let beforeDenied = WSClient.instances.count
         voice.start()

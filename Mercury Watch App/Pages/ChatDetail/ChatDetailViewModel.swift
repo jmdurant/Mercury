@@ -14,6 +14,7 @@ class ChatDetailViewModel: TDLibViewModel {
     
     enum InsertAt { case first, last, index(_ value: Int)}
     
+    var deletedMessageIDs = Set<Int64>()
     var chatId: Int64
     
     var chatName: String?
@@ -55,7 +56,9 @@ class ChatDetailViewModel: TDLibViewModel {
     var isSecretChat: Bool { if case .chatTypeSecret = chatType { return true } else { return false } }
     var secretChatState: String?
     var isAssistantChat: Bool = false
-    var autoDelete: AutoDeleteOption = .off
+    var autoDelete = 0
+    var savingTimer = false
+    var timerFailed = false
     var showAutoDeleteDialog: Bool = false
     
     init(chatId: Int64) {
@@ -89,6 +92,11 @@ class ChatDetailViewModel: TDLibViewModel {
                 guard let chat = try await TDLibManager.shared.client?.getChat(chatId: self.chatId)
                 else { return }
                 
+                var initialSecret: SecretChat?
+                if case .chatTypeSecret(let info) = chat.type {
+                    initialSecret = try? await TDLibManager.shared.client?.getSecretChat(secretChatId: info.secretChatId)
+                }
+                let secret = initialSecret
                 await MainActor.run {
                     self.sendService = SendMessageService(chat: chat)
                     self.chatName = chat.title
@@ -99,8 +107,12 @@ class ChatDetailViewModel: TDLibViewModel {
                     self.avatar = chat.toAvatarModel()
                     self.chatType = chat.type
                     self.isChatBlocked = chat.blockList != nil
-                    self.isAssistantChat = AutoResponderStore.isAssistantChat(chat.id)
-                    self.autoDelete = AutoDeleteOption.from(seconds: chat.messageAutoDeleteTime)
+                    self.isAssistantChat = !chat.isSecretConversation && AutoResponderStore.isAssistantChat(chat.id)
+                    if chat.isSecretConversation {
+                        self.secretChatState = "Waiting for key exchange…"
+                        if let secret { self.updateSecretChatState(secret) }
+                    }
+                    self.autoDelete = chat.messageAutoDeleteTime
                 }
                 
                 let newMessages = await self.requestMessages(firstBatch: true)
@@ -145,7 +157,11 @@ class ChatDetailViewModel: TDLibViewModel {
                 self.updateMessageContentOpened(update)
             case .updateChatBlockList(let list):
                 self.updateChatBlockList(list)
+            case .updateChatMessageAutoDeleteTime(let timer) where timer.chatId == self.chatId:
+                self.autoDelete = timer.messageAutoDeleteTime
             case .updateSecretChat(let update):
+                guard case .chatTypeSecret(let info) = self.chatType,
+                      info.secretChatId == update.secretChat.id else { return }
                 self.updateSecretChatState(update.secretChat)
             default:
                 break
@@ -195,9 +211,16 @@ class ChatDetailViewModel: TDLibViewModel {
         }
     }
     
-    func setAutoDelete(_ option: AutoDeleteOption) {
-        autoDelete = option
-        sendService?.setAutoDeleteTime(option.rawValue)
+    func setAutoDelete(_ seconds: Int) {
+        guard !savingTimer, let sendService else { return }
+        savingTimer = true
+        Task { @MainActor in
+            defer { savingTimer = false }
+            do {
+                try await sendService.setAutoDeleteTime(seconds)
+                autoDelete = seconds
+            } catch { timerFailed = true }
+        }
     }
 
     public func unblockUser() {

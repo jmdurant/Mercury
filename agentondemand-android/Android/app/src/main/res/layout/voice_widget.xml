@@ -1,0 +1,6 @@
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/voice_button" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:text="OpenClaw voice" android:textColor="#FFFFFF" android:textSize="15sp"
+    android:background="@drawable/voice_widget_background" android:gravity="center"
+    android:drawableStart="@android:drawable/ic_btn_speak_now" android:drawableTint="#FFFFFF"
+    android:paddingHorizontal="12dp" android:drawablePadding="6dp" />

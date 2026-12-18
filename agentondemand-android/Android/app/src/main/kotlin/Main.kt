@@ -49,7 +49,9 @@ open class AndroidAppMain: Application {
 }
 
 /// AndroidAppMain is initial `androidx.appcompat.app.AppCompatActivity`, and must match `activity android:name` in the AndroidMainfest.xml file.
-open class MainActivity: AppCompatActivity, HealthAccessHost {
+open class MainActivity: AppCompatActivity, HealthAccessHost, TelegramPhotoHost {
+    private lateinit var photos: TelegramPhotoPicker
+    override fun choosePhoto(chat: Long, title: String, allowOnce: Boolean) = photos.open(chat, title, allowOnce)
     private lateinit var healthAccess: HealthAccess
     override fun reviewHealthAccess() = healthAccess.show()
     constructor() {
@@ -60,6 +62,7 @@ open class MainActivity: AppCompatActivity, HealthAccessHost {
         logger.info("starting activity")
         UIApplication.launch(this)
         healthAccess = HealthAccess(this)
+        photos = TelegramPhotoPicker(this)
         AndroidDeviceBridge.attachActivity(this)
         enableEdgeToEdge()
 
@@ -72,6 +75,7 @@ open class MainActivity: AppCompatActivity, HealthAccessHost {
         }
 
         AppDelegate.shared.onLaunch()
+        handleLaunch(intent)
 
         // Example of requesting permissions on startup.
         // These must match the permissions in the AndroidManifest.xml file.
@@ -85,6 +89,23 @@ open class MainActivity: AppCompatActivity, HealthAccessHost {
         //ActivityCompat.requestPermissions(self, permissions.toTypedArray(), requestTag)
     }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handleLaunch(intent)
+    }
+
+    private fun handleLaunch(intent: android.content.Intent?) {
+        if (intent == null) return
+        val chatId = intent.getLongExtra("telegram.chat", 0L)
+        if (chatId != 0L) {
+            intent.removeExtra("telegram.chat")
+            AppDelegate.shared.openDestination(chatId.toString())
+        } else if (intent.action == VoiceLauncher.OPEN) {
+            intent.action = null
+            AppDelegate.shared.openDestination("voice")
+        }
+    }
+
     override fun onStart() {
         logger.info("onStart")
         super.onStart()
@@ -92,11 +113,13 @@ open class MainActivity: AppCompatActivity, HealthAccessHost {
 
     override fun onResume() {
         super.onResume()
+        TelegramNotifications.foreground = true
         AppDelegate.shared.onResume()
     }
 
     override fun onPause() {
         super.onPause()
+        TelegramNotifications.foreground = false
         AppDelegate.shared.onPause()
     }
 
@@ -161,7 +184,7 @@ internal fun SyncSystemBarsWithTheme() {
 
 @Composable
 internal fun PresentationRootView(context: ComposeContext) {
-    val colorScheme = if (isSystemInDarkTheme()) ColorScheme.dark else ColorScheme.light
+    val colorScheme = if (isSystemInDarkTheme() || AndroidDeviceBridge.isWatch(LocalContext.current)) ColorScheme.dark else ColorScheme.light
     PresentationRoot(defaultColorScheme = colorScheme, context = context) { ctx ->
         SyncSystemBarsWithTheme()
         val contentContext = ctx.content()

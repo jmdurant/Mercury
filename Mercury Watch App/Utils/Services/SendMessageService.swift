@@ -50,28 +50,69 @@ enum InlineButtonService {
     }
 }
 
-/// Disappearing-messages presets (chat auto-delete timer), matching
-/// Telegram's standard options. Value is seconds; 0 = off.
-enum AutoDeleteOption: Int, CaseIterable, Identifiable {
-    case off = 0
-    case oneDay = 86400
-    case oneWeek = 604800
-    case oneMonth = 2678400
-
-    var id: Int { rawValue }
-
-    var label: String {
-        switch self {
-        case .off: return "Off"
-        case .oneDay: return "1 Day"
-        case .oneWeek: return "1 Week"
-        case .oneMonth: return "1 Month"
-        }
+/// Secret Chats must never inherit an agent role, even if chat metadata is
+/// missing or an older build saved a role for the same chat.
+extension Chat {
+    var isSecretConversation: Bool {
+        if case .chatTypeSecret = type { return true }
+        return false
     }
 
-    /// Nearest preset for an arbitrary server value (custom timers round down)
-    static func from(seconds: Int) -> AutoDeleteOption {
-        allCases.last { $0.rawValue <= seconds } ?? .off
+    func regularPeer() async -> Int64? {
+        guard case .chatTypePrivate(let peer) = type,
+              let client = TDLibManager.shared.client,
+              let me = try? await client.getMe(), me.id != peer.userId,
+              let user = try? await client.getUser(userId: peer.userId),
+              case .userTypeRegular = user.type else { return nil }
+        return peer.userId
+    }
+}
+
+extension Message {
+    var hidesPreview: Bool { selfDestructType != nil || autoDeleteIn > 0 }
+
+    // The ordinary gallery and player can cache and replay. Never feed them
+    // single-use attachments or protected media that need a timed viewer.
+    var protectAttachment: Bool {
+        switch content {
+        case .messageText: return false
+        case .messagePhoto(let photo): return photo.isSecret || selfDestructType != nil
+        default: return selfDestructType != nil
+        }
+    }
+}
+
+/// TDLib may still need a staged file after accepting a send. Retain only
+/// app-created paths until the corresponding terminal update. The update and
+/// send result can arrive in either order.
+actor TelegramUploadFiles {
+    static let shared = TelegramUploadFiles()
+    private struct Key: Hashable {
+        let chat: Int64
+        let message: Int64
+    }
+    private var pending: [Key: URL] = [:]
+    private var early: [Key] = []
+
+    func register(_ file: URL, message: Message) {
+        let key = Key(chat: message.chatId, message: message.id)
+        if let index = early.firstIndex(of: key) {
+            early.remove(at: index)
+        } else if message.sendingState != nil {
+            pending[key] = file
+            return
+        }
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    func finish(chat: Int64, temporaryID: Int64) {
+        let key = Key(chat: chat, message: temporaryID)
+        if let file = pending.removeValue(forKey: key) {
+            try? FileManager.default.removeItem(at: file)
+        } else {
+            early.append(key)
+            if early.count > 128 { early.removeFirst() }
+        }
     }
 }
 
@@ -85,20 +126,9 @@ class SendMessageService {
         self.logger = LoggerService(SendMessageService.self)
     }
 
-    /// Sets the chat's disappearing-messages timer (auto-delete). 0 turns it off.
-    func setAutoDeleteTime(_ seconds: Int) {
-        guard let chatId = chat?.id else { return }
-        Task.detached {
-            do {
-                let result = try await TDLibManager.shared.client?.setChatMessageAutoDeleteTime(
-                    chatId: chatId,
-                    messageAutoDeleteTime: seconds
-                )
-                self.logger.log(result)
-            } catch {
-                self.logger.log(error, level: .error)
-            }
-        }
+    func setAutoDeleteTime(_ seconds: Int) async throws {
+        guard let chat, let client = TDLibManager.shared.client else { throw VoiceNoteError.unavailable }
+        _ = try await client.setChatMessageAutoDeleteTime(chatId: chat.id, messageAutoDeleteTime: seconds)
     }
 
     func sendTextMessage(_ text: String) {
@@ -109,7 +139,7 @@ class SendMessageService {
         
         Task.detached {
             do {
-                let result = try await TDLibManager.shared.client?.sendMessage(
+                _ = try await TDLibManager.shared.client?.sendMessage(
                     chatId: self.chat?.id,
                     inputMessageContent: messageContent,
                     options: nil,
@@ -117,7 +147,6 @@ class SendMessageService {
                     replyTo: nil,
                     topicId: nil
                 )
-                self.logger.log(result)
             } catch {
                 self.logger.log(error, level: .error)
             }
@@ -135,7 +164,7 @@ class SendMessageService {
 
         Task.detached {
             do {
-                let result = try await TDLibManager.shared.client?.sendMessage(
+                _ = try await TDLibManager.shared.client?.sendMessage(
                     chatId: self.chat?.id,
                     inputMessageContent: messageContent,
                     options: nil,
@@ -143,7 +172,6 @@ class SendMessageService {
                     replyTo: replyTo,
                     topicId: nil
                 )
-                self.logger.log(result)
             } catch {
                 self.logger.log(error, level: .error)
             }
@@ -151,6 +179,11 @@ class SendMessageService {
     }
 
     func sendVoiceNote(_ filePath: URL, _ duration: Int) async throws {
+        try await sendVoiceNote(filePath, duration, once: false)
+    }
+
+    func sendVoiceNote(_ filePath: URL, _ duration: Int, once: Bool) async throws {
+        if once, await chat?.regularPeer() == nil { throw VoiceNoteError.unavailable }
         guard let client = TDLibManager.shared.client, let chatId = chat?.id else {
             throw VoiceNoteError.unavailable
         }
@@ -166,7 +199,7 @@ class SendMessageService {
         }
 
         let audio = InputMessageVoiceNote(
-            caption: nil, duration: duration, selfDestructType: nil,
+            caption: nil, duration: duration, selfDestructType: once ? .messageSelfDestructTypeImmediately : nil,
             voiceNote: .inputFileLocal(.init(path: uploadPath.path)), waveform: Data()
         )
         let message = try await client.sendMessage(
@@ -179,7 +212,7 @@ class SendMessageService {
 
         // TDLib can still be uploading its input file when sendMessage returns.
         if uploadPath != filePath { try? FileManager.default.removeItem(at: filePath) }
-        if message.sendingState == nil { try? FileManager.default.removeItem(at: uploadPath) }
+        await TelegramUploadFiles.shared.register(uploadPath, message: message)
     }
 
     private enum VoiceNoteError: LocalizedError {
@@ -201,7 +234,7 @@ class SendMessageService {
         guard let sticker = model.sticker else { return }
         Task.detached {
             do {
-                let result = try await TDLibManager.shared.client?.sendMessage(
+                _ = try await TDLibManager.shared.client?.sendMessage(
                     chatId: self.chat?.id,
                     inputMessageContent: .from(sticker: sticker),
                     options: nil,
@@ -210,7 +243,6 @@ class SendMessageService {
                     topicId: nil
                 )
 
-                self.logger.log(result)
 
             } catch {
                 self.logger.log(error, level: .error)
@@ -219,37 +251,28 @@ class SendMessageService {
     }
     #endif
     
-    func sendPhoto(fileURL: URL, caption: String = "") {
+    func sendPhoto(fileURL: URL, caption: String = "", once: Bool = false) async throws {
+        guard let chat, let client = TDLibManager.shared.client else { throw VoiceNoteError.unavailable }
+        if once, await chat.regularPeer() == nil { throw VoiceNoteError.unavailable }
         let photo: InputMessagePhoto = .init(
             addedStickerFileIds: [],
             caption: caption.isEmpty ? nil : FormattedText(entities: [], text: caption),
             hasSpoiler: false,
             height: 0,
             photo: .inputFileLocal(.init(path: fileURL.path)),
-            selfDestructType: nil,
+            selfDestructType: once ? .messageSelfDestructTypeImmediately : nil,
             showCaptionAboveMedia: false,
             thumbnail: nil,
             width: 0
         )
-        let messageContent: InputMessageContent = .inputMessagePhoto(photo)
-
-        Task.detached {
-            do {
-                let result = try await TDLibManager.shared.client?.sendMessage(
-                    chatId: self.chat?.id,
-                    inputMessageContent: messageContent,
-                    options: nil,
-                    replyMarkup: nil,
-                    replyTo: nil,
-                    topicId: nil
-                )
-                self.logger.log(result)
-                // Clean up the temp copy the picker wrote
-                try? FileManager.default.removeItem(at: fileURL)
-            } catch {
-                self.logger.log(error, level: .error)
-            }
+        let message = try await client.sendMessage(
+            chatId: chat.id, inputMessageContent: .inputMessagePhoto(photo),
+            options: nil, replyMarkup: nil, replyTo: nil, topicId: nil
+        )
+        if case .messageSendingStateFailed(let failure) = message.sendingState {
+            throw VoiceNoteError.rejected(failure.error.message)
         }
+        await TelegramUploadFiles.shared.register(fileURL, message: message)
     }
 
     func sendLocation(latitude: Double, longitude: Double) {
@@ -267,7 +290,7 @@ class SendMessageService {
 
         Task.detached {
             do {
-                let result = try await TDLibManager.shared.client?.sendMessage(
+                _ = try await TDLibManager.shared.client?.sendMessage(
                     chatId: self.chat?.id,
                     inputMessageContent: messageContent,
                     options: nil,
@@ -275,7 +298,6 @@ class SendMessageService {
                     replyTo: nil,
                     topicId: nil
                 )
-                self.logger.log(result)
             } catch {
                 self.logger.log(error, level: .error)
             }
@@ -290,7 +312,7 @@ class SendMessageService {
                 let emoji = ReactionTypeEmoji(emoji: emoji)
                 let reaction: ReactionType = .reactionTypeEmoji(emoji)
                 
-                let result = try await TDLibManager.shared.client?.addMessageReaction(
+                _ = try await TDLibManager.shared.client?.addMessageReaction(
                     chatId: chatId,
                     isBig: false,
                     messageId: messageId,
@@ -298,7 +320,6 @@ class SendMessageService {
                     updateRecentReactions: false
                 )
                 
-                self.logger.log(result)
                 
             } catch {
                 self.logger.log(error, level: .error)
@@ -355,7 +376,7 @@ class SendMessageService {
 
         Task.detached {
             do {
-                let result = try await TDLibManager.shared.client?.sendMessage(
+                _ = try await TDLibManager.shared.client?.sendMessage(
                     chatId: chatId,
                     inputMessageContent: messageContent,
                     options: nil,
@@ -363,7 +384,6 @@ class SendMessageService {
                     replyTo: nil,
                     topicId: nil
                 )
-                logger.log(result)
             } catch {
                 logger.log(error, level: .error)
             }

@@ -74,6 +74,15 @@ final class LiveVoiceService {
     func stop() {}
 }
 
+@MainActor enum SystemActionService {
+    static var performed: [DeviceAction] = []
+    static func perform(_ action: DeviceAction, stillAllowed: () -> Bool) async throws -> String {
+        guard stillAllowed() else { throw ActionFailure.cancelled }
+        performed.append(action)
+        return "Requested"
+    }
+}
+
 enum AgentAlertService {
     static var count = 0
     static func raise(_ text: String, critical: Bool) { count += 1 }

@@ -62,6 +62,31 @@ final class MockWebSocketTransport: WebSocketTransport {
 
 final class OpenClawTalkRelayTests: XCTestCase {
 
+    func testConversationRoutingAndRelease() throws {
+        for (agent, key) in [("Nurse-Claw", "agent:nurse-claw:agentondemand-chat"), ("", "agentondemand-chat")] {
+            let ws = MockWebSocketTransport()
+            let relay = OpenClawTalkRelay(agentId: agent, model: nil, inConversation: true, client: ws) { _ in ["role": "operator"] }
+            relay.start { _ in }
+            ws.authenticate()
+            let params = try XCTUnwrap(ws.sent.last?["params"] as? [String: Any])
+            XCTAssertEqual(params["sessionKey"] as? String, key)
+            ws.createSession()
+            ws.talkEvent("ready")
+            let before = ws.sent.count
+            relay.finishInputTurn()
+            XCTAssertEqual(ws.sent.count, before)
+            relay.appendAudio(Data([0, 1]))
+            relay.finishInputTurn()
+            relay.finishInputTurn()
+            XCTAssertEqual(ws.sent.count, before + 2)
+            let tail = try XCTUnwrap(ws.sent.last?["params"] as? [String: Any])
+            let raw = try XCTUnwrap(tail["audioBase64"] as? String)
+            XCTAssertEqual(Data(base64Encoded: raw), Data(count: 38400))
+            relay.close()
+            ws.reply(method: "talk.session.close")
+        }
+    }
+
     func testTalkApprovalExplainsDeviceRequest() {
         let ws = MockWebSocketTransport()
         let relay = OpenClawTalkRelay(agentId: "main", model: nil, client: ws) { _ in ["role": "operator"] }

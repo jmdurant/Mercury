@@ -27,6 +27,8 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import java.lang.ref.WeakReference
 
+interface TelegramPhotoHost { fun choosePhoto(chat: Long, title: String, allowOnce: Boolean) }
+
 interface HealthAccessHost { fun reviewHealthAccess() }
 
 object AndroidDeviceBridge {
@@ -47,6 +49,35 @@ object AndroidDeviceBridge {
     fun detachActivity(activity: Activity) {
         if (activityRef?.get() === activity) activityRef = null
     }
+
+    fun choosePhoto(chat: Long, title: String, allowOnce: Boolean) {
+        mainHandler.post { (activityRef?.get() as? TelegramPhotoHost)?.choosePhoto(chat, title, allowOnce) }
+    }
+
+    fun selectLauncher(callback: (String) -> Unit) {
+        mainHandler.post {
+            val activity = activityRef?.get() ?: return@post
+            val pm = activity.packageManager
+            val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val targets = pm.queryIntentActivities(query, 0)
+                .filter { it.activityInfo.exported && it.activityInfo.packageName != activity.packageName }
+                .distinctBy { it.activityInfo.packageName }
+                .sortedBy { it.loadLabel(pm).toString().lowercase() }
+            val items = targets.map { it.loadLabel(pm).toString() + "\n" + it.activityInfo.packageName }
+            android.app.AlertDialog.Builder(activity)
+                .setTitle("Allow one app")
+                .setItems(items.toTypedArray()) { _, index -> callback(targets[index].activityInfo.packageName) }
+                .setNeutralButton("Clear") { _, _ -> callback("") }
+                .setNegativeButton("Cancel", null).show()
+        }
+    }
+
+    fun launchSelected(context: Context, packageName: String): Boolean = runCatching {
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        if (intent.component?.packageName != packageName || packageName == context.packageName) return false
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    }.getOrDefault(false)
 
     fun requestRecordAudioPermission() {
         val act = activityRef?.get() ?: return
@@ -172,6 +203,9 @@ object AndroidDeviceBridge {
         if (pct < 0 || pct > 100) return ""
         return "Battery: $pct%"
     }
+
+    fun isWatch(context: Context): Boolean =
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)
 
     fun deviceModel(): String {
         val manufacturer = Build.MANUFACTURER?.trim().orEmpty()

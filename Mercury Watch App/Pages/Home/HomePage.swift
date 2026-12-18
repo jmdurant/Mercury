@@ -15,6 +15,7 @@ struct HomePage: View {
     @State private var selectedChat: OpenClawNodeService.OCAgent?
     private let app = AppState.shared
     @State private var login = false
+    @State private var voice = LiveVoiceService.shared
 
     private var telegramReady: Bool { app.isMock || app.isAuthenticated == true }
 
@@ -29,10 +30,7 @@ struct HomePage: View {
         NavigationStack(path: $vm.navigationPath) {
             List {
                 if node.status == .connected {
-                    NavigationLink { WatchAgentConversation() } label: {
-                        Label("Talk to agent", systemImage: "waveform")
-                    }.listItemTint(.blue)
-                    Section("Message an agent") { GatewayChats(selection: $selectedChat) }
+                    Section("Agents") { GatewayChats(selection: $selectedChat) }
                 } else {
                     if node.hasGateway {
                         Section("OpenClaw") { GatewayStatus() }
@@ -43,9 +41,9 @@ struct HomePage: View {
                     NavigationLink { GatewaySetup(discoverOnOpen: true) } label: {
                         Label("Find on Wi-Fi", systemImage: "wifi")
                     }
-                    NavigationLink { WatchAgentConversation() } label: {
-                        Label("Talk to agent", systemImage: "waveform")
-                    }
+                }
+                NavigationLink { WatchAgentConversation() } label: {
+                    Label("Voice options", systemImage: "waveform")
                 }
                 NavigationLink { WatchAgentSettings() } label: {
                     Label("Agent settings", systemImage: "gearshape")
@@ -71,6 +69,9 @@ struct HomePage: View {
             .onChange(of: node.voiceGatewayIdentity) { _, _ in selectedChat = nil }
             .navigationTitle("OpenClaw")
             .sheet(isPresented: $login) { LoginPage() }
+            .sheet(isPresented: $voice.showPushToTalk) {
+                NavigationStack { WatchAgentConversation() }
+            }
             .onChange(of: telegramReady) { _, ready in
                 if ready { login = false }
                 else { vm.navigationPath = NavigationPath() }

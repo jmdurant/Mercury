@@ -132,33 +132,40 @@ object AndroidVoiceAudioHelper {
             focus = manager to request
             running.set(true)
             outTrack.play()
-            rec.startRecording()
-            check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Microphone did not start." }
+            resumeCapture = {
+                val inputGen = captureGeneration.incrementAndGet()
+                fun capturing() = running.get() && generation.get() == currentGen &&
+                    captureGeneration.get() == inputGen
+                rec.startRecording()
+                check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Microphone did not start." }
 
-            // ~40ms PCM16 frame size (e.g. 1920 bytes at 24 kHz, 1280 bytes at 16 kHz)
-            val chunkBytes = (inputSampleRate / 25) * 2
-            val thread = Thread({
-                val buf = ByteArray(chunkBytes)
-                while (running.get() && generation.get() == currentGen) {
-                    val read = try { rec.read(buf, 0, buf.size) } catch (_: RuntimeException) { -1 }
-                    if (read <= 0) {
-                        mainHandler.post { interrupt("Microphone stopped. Tap Talk to reconnect.") }
-                        break
-                    }
-                    if (read > 1) {
-                        val valid = read - (read % 2)
-                        val rms = computeRms(buf, valid)
-                        val b64 = Base64.encodeToString(buf, 0, valid, Base64.NO_WRAP)
-                        mainHandler.post {
-                            if (running.get() && generation.get() == currentGen) {
-                                onCaptured(b64, rms)
+                // ~40ms PCM16 frame size (e.g. 1920 bytes at 24 kHz, 1280 bytes at 16 kHz)
+                val chunkBytes = (inputSampleRate / 25) * 2
+                val thread = Thread({
+                    val buf = ByteArray(chunkBytes)
+                    while (capturing()) {
+                        val read = try { rec.read(buf, 0, buf.size) } catch (_: RuntimeException) { -1 }
+                        if (read <= 0) {
+                            mainHandler.post { if (capturing()) interrupt("Microphone stopped. Tap Talk to reconnect.") }
+                            break
+                        }
+                        if (read > 1) {
+                            val valid = read - (read % 2)
+                            val rms = computeRms(buf, valid)
+                            val b64 = Base64.encodeToString(buf, 0, valid, Base64.NO_WRAP)
+                            mainHandler.post {
+                                if (capturing()) {
+                                    onCaptured(b64, rms)
+                                }
                             }
                         }
                     }
-                }
-            }, "AgentVoiceCapture")
-            captureThread = thread
-            thread.start()
+                }, "AgentVoiceCapture")
+                captureThread = thread
+                thread.start()
+            }
+            AgentVoiceService.start(context)
+            resumeCapture?.invoke()
             playbackDoneCallback = onPlaybackDone
             ""
         } catch (e: Throwable) {
@@ -197,7 +204,34 @@ object AndroidVoiceAudioHelper {
         }
     }
 
+    // Keep audio output and focus alive for the reply. Invalidate posted frames
+    // before stopping the recorder so even a rapid second press is isolated.
+    private val captureGeneration = AtomicInteger(0)
+    private var resumeCapture: (() -> Unit)? = null
+
+    fun setCapture(enabled: Boolean): String {
+        if (!running.get()) return "Voice has ended."
+        return try {
+            if (enabled) {
+                if (captureThread == null) resumeCapture?.invoke()
+            } else {
+                captureGeneration.incrementAndGet()
+                recorder?.stop()
+                captureThread?.join(200)
+                check(captureThread?.isAlive != true)
+                captureThread = null
+            }
+            ""
+        } catch (_: Exception) {
+            stop()
+            "Microphone interrupted. Tap Talk to reconnect."
+        }
+    }
+
     fun stop() {
+        AgentVoiceService.stop()
+        resumeCapture = null
+        captureGeneration.incrementAndGet()
         running.set(false)
         generation.incrementAndGet()
         focus?.let { (manager, request) -> runCatching { manager.abandonAudioFocusRequest(request) } }

@@ -14,7 +14,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
-private const val explanation = "AgentOnDemand can read heart rate, steps and sleep to answer requests. With your agent consent, summaries can be sent to a connected gateway or Telegram chat. No health records are written. Revoke access in Health Connect."
+private const val explanation = "AgentOnDemand can read heart rate, steps, workouts and sleep to answer requests. With your agent consent, summaries can be sent to a connected gateway or Telegram chat. No health records are written. Revoke access in Health Connect."
 
 class HealthPermissionsRationaleActivity : Activity() {
     override fun onCreate(state: Bundle?) {
@@ -28,7 +28,8 @@ class HealthAccess(private val host: ComponentActivity) {
     private val types = linkedMapOf(
         "Heart rate" to HealthPermission.getReadPermission(HeartRateRecord::class),
         "Steps" to HealthPermission.getReadPermission(StepsRecord::class),
-        "Sleep" to HealthPermission.getReadPermission(SleepSessionRecord::class)
+        "Sleep" to HealthPermission.getReadPermission(SleepSessionRecord::class),
+        "Workouts" to HealthPermission.getReadPermission(ExerciseSessionRecord::class)
     )
     private val launcher = host.registerForActivityResult(PermissionController.createRequestPermissionResultContract()) {
         status("Health Connect returned. Review health access to see current permissions.")

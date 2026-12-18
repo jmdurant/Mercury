@@ -42,6 +42,9 @@ class UnreadCountBridge: TDLibManagerProtocol {
 
     private func trackLastSender(message: Message) {
         Task {
+            guard !message.hidesPreview,
+                  let chat = try? await TDLibManager.shared.client?.getChat(chatId: message.chatId),
+                  !chat.isSecretConversation else { return }
             let senderName: String
             switch message.senderId {
             case .messageSenderUser(let user):

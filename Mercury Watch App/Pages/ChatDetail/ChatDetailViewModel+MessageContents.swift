@@ -13,6 +13,7 @@ import SDWebImageLottieCoder
 extension ChatDetailViewModel {
     
     func messageContentFrom(_ msg: Message) async ->  MessageModel.MessageContent {
+        if msg.protectAttachment { return .pill(title: nil, description: "Disappearing media") }
         switch msg.content {
             
         case .messageText(let message):

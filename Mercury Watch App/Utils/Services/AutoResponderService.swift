@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AgentCore
 import TDLibKit
 import Intents
 import CoreMotion
@@ -44,75 +45,111 @@ enum AgentAlertService {
 /// report. Cross-platform; URL opening is bridged per platform.
 enum SystemActionService {
 
-    private static let logger = LoggerService(String(describing: SystemActionService.self))
     private static let callProtocol = CallProtocol(
         libraryVersions: ["4.0.0"], maxLayer: 92, minLayer: 65,
         udpP2p: true, udpReflector: true)
 
-    @MainActor static func open(_ url: URL) {
+    @MainActor static func open(_ url: URL) async {
+        try? await launch(url)
+    }
+
+    @MainActor
+    static func perform(_ action: DeviceAction, telegramUserID: Int64? = nil,
+                        stillAllowed: () -> Bool) async throws -> String {
+        guard stillAllowed() else { throw ActionFailure.cancelled }
+        switch action.kind {
+        case .reminder:
+            #if os(iOS)
+            let store = EKEventStore()
+            guard try await store.requestFullAccessToReminders() else {
+                throw ActionFailure("PERMISSION_DENIED", "Reminders access denied.")
+            }
+            guard stillAllowed() else { throw ActionFailure.cancelled }
+            guard let calendar = store.defaultCalendarForNewReminders() else {
+                throw ActionFailure("UNAVAILABLE", "No available reminders list.")
+            }
+            let reminder = EKReminder(eventStore: store)
+            reminder.title = action.value
+            reminder.calendar = calendar
+            try store.save(reminder, commit: true)
+            return "Reminder created."
+            #else
+            throw ActionFailure("UNSUPPORTED_COMMAND", "Create reminders on iPhone.")
+            #endif
+        case .telegramCall:
+            guard let client = TDLibManager.shared.client, let telegramUserID else { throw ActionFailure.cancelled }
+            _ = try await client.createCall(isVideo: false, protocol: callProtocol, userId: telegramUserID)
+            return "Telegram call requested."
+        case .music:
+            guard let song = await StatusDataService.lookupSongLink(query: action.value),
+                  let line = song.split(separator: "\n").first(where: { $0.hasPrefix("http") }),
+                  let url = AgentTrustPolicy.allowedOpenURL(String(line)) else {
+                throw ActionFailure("UNAVAILABLE", "Song unavailable.")
+            }
+            guard stillAllowed() else { throw ActionFailure.cancelled }
+            try await launch(url)
+        default:
+            guard let url = action.launchURL(android: false) else { throw ActionFailure.unavailable }
+            try await launch(url)
+        }
+        #if os(watchOS)
+        // WatchKit has no callback for a URL handoff.
+        return "Sent the link to watchOS. Opening it is unconfirmed."
+        #else
+        return "The system accepted the request to open the app."
+        #endif
+    }
+
+    @MainActor private static func launch(_ url: URL) async throws {
         #if os(watchOS)
         WKApplication.shared().openSystemURL(url)
         #else
-        UIApplication.shared.open(url)
+        guard await UIApplication.shared.open(url) else { throw ActionFailure.unavailable }
         #endif
     }
 
-    static func navigate(to place: String) async -> String {
-        let q = place.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? place
-        guard let url = URL(string: "https://maps.apple.com/?q=\(q)") else { return "Invalid place" }
-        await open(url)
-        return "Opening directions to \(place)"
-    }
-
-    static func play(query: String) async -> String {
-        // Resolve to an Apple Music URL then open it
-        guard let link = await StatusDataService.lookupSongLink(query: query) else {
-            return "Couldn't find \"\(query)\""
-        }
-        if let line = link.split(separator: "\n").first(where: { $0.hasPrefix("http") }),
-           let url = URL(string: String(line)) {
-            await open(url)
-            return "Now playing \(query)"
-        }
-        return link
-    }
-
-    static func addReminder(_ text: String) async -> String {
+    @MainActor static func telegram(_ kind: DeviceAction.Kind, raw: String, chatID: Int64) async -> String {
         #if os(watchOS)
-        // EKEventStore.save is unavailable on watchOS
-        return "Reminders can only be created from iPhone"
-        #else
-        let store = EKEventStore()
-        do {
-            guard try await store.requestFullAccessToReminders() else {
-                return "Reminders access denied"
-            }
-            let reminder = EKReminder(eventStore: store)
-            reminder.title = text
-            reminder.calendar = store.defaultCalendarForNewReminders()
-            try store.save(reminder, commit: true)
-            return "Reminder set: \(text)"
-        } catch {
-            logger.log(error, level: .error)
-            return "Couldn't set reminder"
-        }
+        if kind == .reminder { return "Create reminders on iPhone." }
         #endif
-    }
-
-    static func call(userName: String) async -> String {
         do {
-            guard let users = try await TDLibManager.shared.client?.searchContacts(
-                    limit: 1, query: userName),
-                  let userId = users.userIds.first else {
-                return "Contact \"\(userName)\" not found"
+            let value = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { !$0.isWhitespace }))
+            var action = try DeviceAction(kind: kind, value: value)
+            let review = DeviceActionReview.shared
+            let trusted = {
+                AutoResponderStore.isAssistantChat(chatID) && AutoResponderStore.consentDenial(for: kind.rawValue) == nil
             }
-            _ = try await TDLibManager.shared.client?.createCall(
-                isVideo: false, protocol: callProtocol, userId: userId)
-            return "Calling \(userName)…"
-        } catch {
-            logger.log(error, level: .error)
-            return "Couldn't start the call"
-        }
+            guard trusted() else { throw ActionFailure.cancelled }
+            var telegramUserID: Int64?
+            if kind == .telegramCall {
+                // A call always needs a unique match, even when no preview is requested.
+                let callMode = review.mode(for: kind)
+                guard callMode != .disabled else { throw ActionFailure.disabled }
+                guard callMode == .automatic || review.foreground else { throw ActionFailure.inactive }
+                guard let client = TDLibManager.shared.client else { throw ActionFailure.unavailable }
+                let contacts = try await client.searchContacts(limit: 2, query: action.value)
+                guard contacts.userIds.count == 1, let id = contacts.userIds.first else {
+                    throw ActionFailure("UNAVAILABLE", "Specify a single matching Telegram contact.")
+                }
+                if callMode == .ask {
+                    let user = try await client.getUser(userId: id)
+                    let name = "\(user.firstName) \(user.lastName)".trimmingCharacters(in: .whitespacesAndNewlines)
+                    let handle = user.usernames?.activeUsernames.first.map { "@" + $0 } ?? String(id)
+                    action = try DeviceAction(kind: kind, value: "\(name) (\(handle))")
+                }
+                guard trusted(), review.mode(for: kind) == callMode else { throw ActionFailure.cancelled }
+                telegramUserID = id
+            }
+            let mode = try await review.request(action, telegramChat: chatID)
+            let result = try await perform(action, telegramUserID: telegramUserID) {
+                trusted() && review.canPerform(action, under: mode)
+            }
+            AutoResponderStore.audit(command: (mode == .automatic ? "automatic " : "approved ") + kind.rawValue, chatId: chatID)
+            return result
+        } catch let failure as ActionFailure {
+            AutoResponderStore.audit(command: failure.code + " " + kind.rawValue, chatId: chatID)
+            return failure.message
+        } catch { return "Could not complete this action." }
     }
 }
 
@@ -138,8 +175,16 @@ class AutoResponderService: TDLibManagerProtocol {
     func updateHandler(update: Update) {
         guard case .updateNewMessage(let msg) = update else { return }
         let message = msg.message
-        guard !message.isOutgoing else { return }
+        guard !message.isOutgoing, !message.hidesPreview,
+              AutoResponderStore.isFocusAutoReplyEnabled || AutoResponderStore.isAssistantChat(message.chatId) else { return }
+        Task { @MainActor in
+            guard let chat = try? await TDLibManager.shared.client?.getChat(chatId: message.chatId),
+                  !chat.isSecretConversation else { return }
+            self.processIncoming(message)
+        }
+    }
 
+    private func processIncoming(_ message: Message) {
         let chatId = message.chatId
 
         // Focus auto-reply: respond to ALL chats when Focus is active
@@ -244,7 +289,7 @@ class AutoResponderService: TDLibManagerProtocol {
             rawText = "#" + rawText.dropFirst(prefix.count)
         }
 
-        let text = rawText.lowercased().trimmingCharacters(in: .whitespaces)
+        let text = rawText.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Check for silent tags — suppress notification and auto-respond.
         // Non-tagged messages only auto-respond when natural-language mode is
@@ -260,7 +305,7 @@ class AutoResponderService: TDLibManagerProtocol {
             SendMessageService.sendQuickReply(text: "Rate limit reached, try again shortly", chatId: chatId)
             return
         }
-        AutoResponderStore.audit(command: text, chatId: chatId)
+        AutoResponderStore.audit(command: DeviceAction.Kind.telegramCommand(text)?.rawValue ?? text, chatId: chatId)
         if isSilent, let denial = AutoResponderStore.consentDenial(for: text) {
             SendMessageService.sendQuickReply(text: denial, chatId: chatId)
             return
@@ -319,24 +364,8 @@ class AutoResponderService: TDLibManagerProtocol {
                 // Bot sent a song recommendation — look it up
                 let searchTerm = String(rawText.dropFirst(7)).trimmingCharacters(in: .whitespaces)
                 response = await StatusDataService.lookupSongLink(query: searchTerm)
-            } else if text.hasPrefix("#play ") {
-                let searchTerm = String(rawText.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-                response = await SystemActionService.play(query: searchTerm)
-            } else if text.hasPrefix("#navigate ") || text.hasPrefix("#directions ") {
-                let place = String(rawText.drop(while: { $0 != " " })).trimmingCharacters(in: .whitespaces)
-                response = await SystemActionService.navigate(to: place)
-            } else if text.hasPrefix("#remind ") {
-                let what = String(rawText.dropFirst(8)).trimmingCharacters(in: .whitespaces)
-                response = await SystemActionService.addReminder(what)
-            } else if text.hasPrefix("#call ") {
-                let who = String(rawText.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-                response = await SystemActionService.call(userName: who)
-            } else if text.hasPrefix("#open ") {
-                let raw = String(rawText.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-                if let url = AutoResponderStore.allowedOpenURL(raw) {
-                    await SystemActionService.open(url)
-                    response = "Opening \(url.absoluteString)"
-                } else { response = "Only http:// and https:// URLs are allowed" }
+            } else if let kind = DeviceAction.Kind.telegramCommand(text) {
+                response = await SystemActionService.telegram(kind, raw: rawText, chatID: chatId)
             } else if text.hasPrefix("#alert ") {
                 let msg = String(rawText.dropFirst(7)).trimmingCharacters(in: .whitespaces)
                 AgentAlertService.raise(msg, critical: true)

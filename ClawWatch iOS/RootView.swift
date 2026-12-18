@@ -81,17 +81,7 @@ private struct GatewayHome: View {
         NavigationStack {
             List {
                 if node.status == .connected {
-                    Section {
-                        Button { voice = true } label: {
-                            Label("Talk to agent", systemImage: "waveform")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets())
-                    }
-                    Section("Message an agent") { GatewayChats(selection: $selectedChat) }
+                    Section("Agents") { GatewayChats(selection: $selectedChat) }
                 } else if !node.hasGateway {
                     Section {
                         VStack(spacing: 14) {
@@ -124,8 +114,8 @@ private struct GatewayHome: View {
                         Label(node.hasGateway ? "Gateway setup" : "Enter code or connect manually",
                               systemImage: "network")
                     }
-                    if node.status != .connected {
-                        Button { voice = true } label: { Label("Live voice", systemImage: "waveform") }
+                    Button { voice = true } label: {
+                        Label("Voice options & system PTT", systemImage: "waveform")
                     }
                 }
                 if !node.hasGateway {

@@ -32,13 +32,15 @@ class PTTService: NSObject, TDLibManagerProtocol {
         guard case .updateNewMessage(let msg) = update else { return }
         let message = msg.message
 
-        guard !message.isOutgoing,
+        guard !message.isOutgoing, !message.hidesPreview,
               PTTStore.isAutoPlayEnabled,
               PTTStore.isPTTChat(message.chatId),
               case .messageVoiceNote = message.content
         else { return }
 
-        DispatchQueue.main.async {
+        Task { @MainActor in
+            guard let chat = try? await TDLibManager.shared.client?.getChat(chatId: message.chatId),
+                  !chat.isSecretConversation, PTTStore.isPTTChat(message.chatId) else { return }
             self.queue.append(message)
             self.playNextIfIdle()
         }

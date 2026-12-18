@@ -57,6 +57,10 @@ public final class AndroidPlatform {
         AndroidVoiceAudioHelper.clearPlayback()
     }
 
+    public func setVoiceCapture(_ enabled: Bool) -> String {
+        AndroidVoiceAudioHelper.setCapture(enabled)
+    }
+
     public func stopVoiceAudio() {
         AndroidVoiceAudioHelper.stop()
     }
@@ -85,6 +89,10 @@ public final class AndroidPlatform {
 
     public func batterySummary() -> String {
         AndroidDeviceBridge.batterySummary(ProcessInfo.processInfo.androidContext)
+    }
+
+    public func isWatch() -> Bool {
+        AndroidDeviceBridge.isWatch(ProcessInfo.processInfo.androidContext)
     }
 
     public func deviceModel() -> String {
@@ -141,6 +149,22 @@ public final class AndroidPlatform {
         AndroidHealthHelper.sleepSummary(ProcessInfo.processInfo.androidContext)
     }
 
+    public func workoutSummary() -> String {
+        AndroidHealthHelper.workoutSummary(ProcessInfo.processInfo.androidContext)
+    }
+
+    public func forecast(_ result: @escaping (String) -> Void) {
+        AndroidWeather.forecast(ProcessInfo.processInfo.androidContext, result)
+    }
+
+    public func selectLauncher(_ result: @escaping (String) -> Void) {
+        AndroidDeviceBridge.selectLauncher(result)
+    }
+
+    public func launchSelected(_ name: String) -> Bool {
+        AndroidDeviceBridge.launchSelected(ProcessInfo.processInfo.androidContext, name)
+    }
+
     public func calendarSummary() -> String {
         AndroidHealthHelper.calendarSummary(ProcessInfo.processInfo.androidContext)
     }
@@ -185,6 +209,38 @@ public final class AndroidPlatform {
 
     public func tdlibSendText(chatId: Int64, text: String) {
         AndroidTdlibHelper.sendText(chatId, text)
+    }
+
+    public func tdlibFetchFile(id: Int, result: @escaping (String) -> Void) {
+        AndroidTdlibHelper.fetchFile(id, result)
+    }
+
+    public func tdlibCreateSecret(chat: Int64) {
+        AndroidTdlibHelper.createSecret(chat)
+    }
+
+    public func tdlibSetTimer(chat: Int64, seconds: Int) {
+        AndroidTdlibHelper.setTimer(chat, seconds)
+    }
+
+    public func tdlibChoosePhoto(chat: Int64, title: String, allowOnce: Bool) {
+        AndroidDeviceBridge.choosePhoto(chat, title, allowOnce)
+    }
+
+    public func tdlibRecord(chat: Int64) -> String {
+        TelegramMedia.startRecording(ProcessInfo.processInfo.androidContext, chat)
+    }
+
+    public func tdlibFinishRecording(send: Bool, once: Bool) {
+        TelegramMedia.finishRecording(send, once)
+    }
+
+    public func tdlibPlay(chat: Int64, message: Int64, file: Int, automatic: Bool) {
+        TelegramMedia.play(ProcessInfo.processInfo.androidContext, chat, message, file, automatic)
+    }
+
+    public func tdlibStopPlaying() {
+        TelegramMedia.stopPlaying()
     }
 
     public func tdlibOpenChat(_ chatId: Int64) {

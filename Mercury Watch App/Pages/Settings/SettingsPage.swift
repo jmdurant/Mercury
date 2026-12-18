@@ -309,6 +309,7 @@ struct WatchAgentSettings: View {
                     ))
                     .font(.caption)
                 }
+                NavigationLink("App actions") { DeviceActionSettings() }
                 Button("Enable notifications") { NotificationService.requestAuthorization() }
                 if AutoResponderStore.isConsented(.health) {
                     Button("Review Health access") { StatusDataService.requestHealthPermissions() }
@@ -316,7 +317,7 @@ struct WatchAgentSettings: View {
             } header: {
                 Text("Agent may access")
             } footer: {
-                Text("Controls which data/actions designated assistant chats can request")
+                Text("Applies to OpenClaw and designated Telegram chats.")
             }
 
             Section {

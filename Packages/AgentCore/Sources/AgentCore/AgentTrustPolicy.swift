@@ -59,11 +59,11 @@ public enum AgentTrustPolicy {
             return [.media]
         case "#play":
             return [.media, .actions]
-        case "#navigate", "#directions":
+        case "#navigate", "#directions", "maps.navigate":
             return [.location, .actions]
-        case "#remind":
+        case "#remind", "reminders.add":
             return [.calendar, .actions]
-        case "#call", "#open", "#alert", "#notify", "system.notify":
+        case "#call", "#open", "#alert", "#notify", "system.notify", "url.open", "shortcuts.run", "app.launch":
             return [.actions]
         default:
             return []

@@ -8,6 +8,13 @@ import android.util.Base64
 import dev.g000sha256.tdl.TdlClient
 import dev.g000sha256.tdl.TdlResult
 import dev.g000sha256.tdl.dto.AuthorizationState
+import dev.g000sha256.tdl.dto.Chat
+import dev.g000sha256.tdl.dto.ChatTypePrivate
+import dev.g000sha256.tdl.dto.ChatTypeSecret
+import dev.g000sha256.tdl.dto.UserTypeRegular
+import dev.g000sha256.tdl.dto.SecretChatStateReady
+import dev.g000sha256.tdl.dto.SecretChatStateClosed
+import dev.g000sha256.tdl.dto.MessageSelfDestructTypeImmediately
 import dev.g000sha256.tdl.dto.AuthorizationStateClosed
 import dev.g000sha256.tdl.dto.AuthorizationStateClosing
 import dev.g000sha256.tdl.dto.AuthorizationStateLoggingOut
@@ -19,6 +26,13 @@ import dev.g000sha256.tdl.dto.AuthorizationStateWaitTdlibParameters
 import dev.g000sha256.tdl.dto.ChatListMain
 import dev.g000sha256.tdl.dto.FormattedText
 import dev.g000sha256.tdl.dto.InputMessageText
+import dev.g000sha256.tdl.dto.InputMessageContent
+import dev.g000sha256.tdl.dto.InputMessagePhoto
+import dev.g000sha256.tdl.dto.InputMessageVoiceNote
+import dev.g000sha256.tdl.dto.InputFileLocal
+import dev.g000sha256.tdl.dto.InputPhoto
+import dev.g000sha256.tdl.dto.InputVoiceNote
+import kotlinx.coroutines.withContext
 import dev.g000sha256.tdl.dto.Message
 import dev.g000sha256.tdl.dto.MessageAnimation
 import dev.g000sha256.tdl.dto.MessageAudio
@@ -57,7 +71,7 @@ object AndroidTdlibHelper {
         emit("auth", lastAuthState)
     }
 
-    private fun emit(kind: String, payload: String) {
+    fun emit(kind: String, payload: String) {
         mainHandler.post { eventCallback?.invoke(kind, payload) }
     }
 
@@ -93,20 +107,41 @@ object AndroidTdlibHelper {
             }
         }
         scope.launch {
+            td.notificationGroupUpdates.collect { update ->
+                TelegramNotifications.update(ctx, td, update)
+            }
+        }
+        scope.launch {
             td.newMessageUpdates.collect { update ->
-                val obj = messageToJSON(update.message)
+                // Resolve the chat before allowing any automation. Missing metadata
+                // must never be interpreted as permission to act on a message.
+                val msg = update.message
+                val chat = td.getChat(msg.chatId)
+                val automatic = chat is TdlResult.Success && chat.result.type !is ChatTypeSecret &&
+                    msg.selfDestructType == null && msg.autoDeleteIn <= 0.0
+                val obj = messageToJSON(msg).put("automatic", automatic)
                 emit("new_message", obj.toString())
                 emit("chats_dirty", "")
             }
         }
         scope.launch {
             td.messageContentUpdates.collect { update ->
-                val obj = JSONObject()
-                    .put("chatId", update.chatId)
-                    .put("messageId", update.messageId)
-                    .put("text", describeContent(update.newContent))
-                emit("message_content", obj.toString())
+                val current = td.getMessage(update.chatId, update.messageId)
+                if (current is TdlResult.Success) emit("message_content", messageToJSON(current.result).toString())
                 emit("chats_dirty", "")
+            }
+        }
+        scope.launch {
+            td.messageSendSucceededUpdates.collect { update ->
+                finishUpload(update.message.chatId, update.oldMessageId)
+                emit("sent", messageToJSON(update.message).put("oldId", update.oldMessageId).toString())
+            }
+        }
+        scope.launch {
+            td.messageSendFailedUpdates.collect { update ->
+                finishUpload(update.message.chatId, update.oldMessageId)
+                emit("sent", messageToJSON(update.message).put("oldId", update.oldMessageId).toString())
+                emit("error", "Telegram did not deliver the message.")
             }
         }
         scope.launch {
@@ -118,6 +153,15 @@ object AndroidTdlibHelper {
                     .put("chatId", update.chatId)
                     .put("messageIds", ids)
                 emit("delete_messages", obj.toString())
+            }
+        }
+        scope.launch {
+            td.secretChatUpdates.collect { emit("chats_dirty", "") }
+        }
+        scope.launch {
+            td.chatMessageAutoDeleteTimeUpdates.collect {
+                emit("timer", it.chatId.toString() + ":" + it.messageAutoDeleteTime)
+                emit("chats_dirty", "")
             }
         }
         scope.launch {
@@ -173,11 +217,14 @@ object AndroidTdlibHelper {
                 emit("chats_dirty", "")
             }
             is AuthorizationStateLoggingOut, is AuthorizationStateClosing -> {
+                TelegramMedia.reset()
+                TelegramNotifications.clear(ctx)
                 lastAuthState = "logging_out"
                 emit("auth", lastAuthState)
             }
             is AuthorizationStateClosed -> {
                 client = null
+                synchronized(uploads) { uploads.values.forEach { it.delete() }; uploads.clear() }
                 runCatching { File(ctx.filesDir, "tdlib").deleteRecursively() }
                 lastAuthState = "closed"
                 emit("auth", lastAuthState)
@@ -240,6 +287,64 @@ object AndroidTdlibHelper {
 
     // MARK: - Chats & Messages
 
+    private suspend fun regularPeer(td: TdlClient, chat: Chat, me: Long?): Long? {
+        val peer = (chat.type as? ChatTypePrivate)?.userId ?: return null
+        if (me == null || me == peer) return null
+        val user = td.getUser(peer)
+        return if (user is TdlResult.Success && user.result.type is UserTypeRegular) peer else null
+    }
+
+    private suspend fun chatRow(td: TdlClient, chat: Chat, me: Long?): JSONObject {
+        val secret = chat.type as? ChatTypeSecret
+        val last = chat.lastMessage
+        val state = if (secret != null) {
+            val result = td.getSecretChat(secret.secretChatId)
+            when (if (result is TdlResult.Success) result.result.state else null) {
+                is SecretChatStateReady -> "ready"
+                is SecretChatStateClosed -> "closed"
+                else -> "pending"
+            }
+        } else ""
+        val subtitle = when {
+            secret != null -> "Secret Chat"
+            last == null -> ""
+            last.selfDestructType != null || last.autoDeleteIn > 0.0 -> "Disappearing message"
+            else -> describeContent(last.content)
+        }
+        return JSONObject().put("id", chat.id).put("title", chat.title)
+            .put("subtitle", subtitle).put("unread", chat.unreadCount).put("date", last?.date ?: 0)
+            .put("secretState", state).put("timer", chat.messageAutoDeleteTime)
+            .put("canStartSecret", regularPeer(td, chat, me) != null)
+    }
+
+    fun createSecret(chatId: Long) {
+        val td = client ?: return emit("privacy_error", "Connect to Telegram first.")
+        scope.launch {
+            val created = runCatching {
+                val me = td.getMe()
+                val src = td.getChat(chatId)
+                check(me is TdlResult.Success && src is TdlResult.Success)
+                val peer = requireNotNull(regularPeer(td, src.result, me.result.id))
+                val res = td.createNewSecretChat(peer)
+                check(res is TdlResult.Success && res.result.type is ChatTypeSecret)
+                chatRow(td, res.result, me.result.id).put("source", chatId)
+            }.getOrNull()
+            if (td !== client) return@launch
+            if (created == null) emit("privacy_error", "Telegram could not start this Secret Chat.")
+            else emit("secret_created", created.toString())
+        }
+    }
+
+    fun setTimer(chatId: Long, seconds: Int) {
+        val td = client ?: return emit("privacy_error", "Connect to Telegram first.")
+        scope.launch {
+            val ok = runCatching { td.setChatMessageAutoDeleteTime(chatId, seconds) is TdlResult.Success }.getOrDefault(false)
+            if (td !== client) return@launch
+            if (ok) emit("timer_saved", chatId.toString() + ":" + seconds)
+            else emit("privacy_error", "Telegram did not change the timer. Check your chat permissions.")
+        }
+    }
+
     fun loadChats(limit: Int, onResult: (String) -> Unit) {
         val td = client
         if (td == null) {
@@ -248,20 +353,14 @@ object AndroidTdlibHelper {
         }
         scope.launch {
             val arr = JSONArray()
+            val me = td.getMe()
+            val myId = if (me is TdlResult.Success) me.result.id else null
             val chatsRes = td.getChats(ChatListMain(), limit)
             if (chatsRes is TdlResult.Success) {
                 for (chatId in chatsRes.result.chatIds) {
                     val chatRes = td.getChat(chatId)
                     if (chatRes is TdlResult.Success) {
-                        val chat = chatRes.result
-                        val lastMsg = chat.lastMessage
-                        val subtitle = lastMsg?.let { describeContent(it.content) } ?: ""
-                        val item = JSONObject()
-                            .put("id", chat.id)
-                            .put("title", chat.title)
-                            .put("subtitle", subtitle)
-                            .put("unread", chat.unreadCount)
-                            .put("date", lastMsg?.date ?: 0)
+                        val item = chatRow(td, chatRes.result, myId)
                         arr.put(item)
                     }
                 }
@@ -297,36 +396,85 @@ object AndroidTdlibHelper {
         }
     }
 
+    private val uploads = mutableMapOf<Pair<Long, Long>, File>()
+
+    private fun finishUpload(chat: Long, temporary: Long) {
+        synchronized(uploads) { uploads.remove(chat to temporary) }?.delete()
+    }
+
     fun sendText(chatId: Long, text: String) {
-        val td = client ?: return
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        if (text.isBlank()) return
+        send(chatId, InputMessageText(FormattedText(text.trim(), emptyArray()), null, true))
+    }
+
+    internal fun sendVoice(chatId: Long, file: File, duration: Int, once: Boolean) {
+        val voice = InputVoiceNote(InputFileLocal(file.path), duration, byteArrayOf())
+        send(chatId, InputMessageVoiceNote(voice, null, if (once) MessageSelfDestructTypeImmediately() else null), file)
+    }
+
+    fun sendPhoto(chatId: Long, file: File, width: Int, height: Int, once: Boolean) {
+        val photo = InputPhoto(InputFileLocal(file.path), null, null, intArrayOf(), width, height)
+        send(chatId, InputMessagePhoto(photo, null, false, if (once) MessageSelfDestructTypeImmediately() else null, false), file)
+    }
+
+    private fun send(chat: Long, content: InputMessageContent, staged: File? = null) {
+        val td = client
+        if (td == null || lastAuthState != "ready") {
+            staged?.delete()
+            emit("error", "Connect to Telegram before sending.")
+            return
+        }
         scope.launch {
-            val content = InputMessageText(
-                text = FormattedText(text = trimmed, entities = emptyArray()),
-                linkPreviewOptions = null,
-                clearDraft = true
-            )
-            val res = td.sendMessage(
-                chatId = chatId,
-                topicId = null,
-                replyTo = null,
-                options = null,
-                replyMarkup = null,
-                inputMessageContent = content
-            )
-            if (res is TdlResult.Failure) emit("error", res.message)
+            val result = td.sendMessage(chat, null, null, null, null, content)
+            if (result is TdlResult.Success && staged != null && result.result.sendingState != null) {
+                synchronized(uploads) { uploads[chat to result.result.id] = staged }
+            } else {
+                staged?.delete()
+                if (result is TdlResult.Failure) emit("error", result.message)
+            }
         }
     }
 
+    internal suspend fun filePath(id: Int): String = withContext(Dispatchers.IO) {
+        val td = client ?: return@withContext ""
+        val result = td.downloadFile(id, 16, 0L, 0L, true)
+        if (result !is TdlResult.Success || td !== client || !result.result.local.isDownloadingCompleted) ""
+        else result.result.local.path
+    }
+
+    fun fetchFile(id: Int, callback: (String) -> Unit) {
+        scope.launch {
+            val path = runCatching { filePath(id) }.getOrDefault("")
+            mainHandler.post { callback(path) }
+        }
+    }
+
+    fun listened(chat: Long, message: Long) {
+        val td = client ?: return
+        scope.launch { td.openMessageContent(chat, message) }
+    }
+
     fun openChat(chatId: Long) {
+        TelegramNotifications.openChat = chatId
         val td = client ?: return
         scope.launch { runCatching { td.openChat(chatId) } }
     }
 
     fun closeChat(chatId: Long) {
+        if (TelegramNotifications.openChat == chatId) TelegramNotifications.openChat = null
         val td = client ?: return
         scope.launch { runCatching { td.closeChat(chatId) } }
+    }
+
+    internal suspend fun notificationAction(chat: Long, message: Long, reply: String?): Boolean {
+        val td = client ?: return false
+        if (lastAuthState != "ready") return false
+        if (reply != null) {
+            if (reply.isBlank()) return false
+            val text = InputMessageText(FormattedText(reply.trim(), emptyArray()), null, false)
+            if (td.sendMessage(chat, null, null, null, null, text) !is TdlResult.Success) return false
+        }
+        return td.viewMessages(chat, longArrayOf(message), null, true) is TdlResult.Success
     }
 
     fun markRead(chatId: Long, messageId: Long) {
@@ -343,6 +491,34 @@ object AndroidTdlibHelper {
         .put("text", describeContent(m.content))
         .put("date", m.date)
         .put("isOutgoing", m.isOutgoing)
+        .put("failed", m.sendingState is dev.g000sha256.tdl.dto.MessageSendingStateFailed)
+        .put("kind", if (m.content is MessageText) "text" else "other")
+        .apply {
+            if (m.selfDestructType != null && m.content !is MessageText) {
+                put("kind", "other")
+                put("text", "Disappearing message")
+                return@apply
+            }
+            when (val content = m.content) {
+                is MessageVoiceNote -> {
+                    put("kind", "voice")
+                    put("fileId", content.voiceNote.voice.id)
+                    put("duration", content.voiceNote.duration)
+                    put("text", content.caption.text)
+                }
+                is MessagePhoto -> if (!content.hasSpoiler && !content.isSecret) {
+                    val sizes = content.photo.sizes.filter { it.width > 0 && it.height > 0 }
+                    val size = sizes.filter { maxOf(it.width, it.height) <= 1280 }.maxByOrNull { it.width }
+                        ?: sizes.minByOrNull { it.width }
+                    if (size != null) {
+                        put("kind", "photo")
+                        put("fileId", size.photo.id)
+                        put("text", content.caption.text)
+                    }
+                }
+                else -> Unit
+            }
+        }
 
     private fun describeContent(content: MessageContent): String = when (content) {
         is MessageText -> content.text.text

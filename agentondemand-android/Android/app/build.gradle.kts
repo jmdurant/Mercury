@@ -60,6 +60,12 @@ android {
         // versionName = MARKETING_VERSION
     }
 
+    if (providers.environmentVariable("AOD_WEAR").orNull == "1") {
+        for (variant in listOf("debug", "release")) {
+            sourceSets.getByName(variant).manifest.srcFile("src/wear/AndroidManifest.xml")
+        }
+    }
+
     buildFeatures {
         buildConfig = true
     }

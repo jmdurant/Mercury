@@ -79,6 +79,22 @@ final class TDLibManager {
         guard let update = try? client.decoder.decode(Update.self, from: data) else { return }
         
         switch update {
+        case .updateMessageSendSucceeded(let event):
+            Task { await TelegramUploadFiles.shared.finish(chat: event.message.chatId, temporaryID: event.oldMessageId) }
+        case .updateMessageSendFailed(let event):
+            Task { await TelegramUploadFiles.shared.finish(chat: event.message.chatId, temporaryID: event.oldMessageId) }
+        default: break
+        }
+        if case .updateNewChat(let event) = update, event.chat.isSecretConversation {
+            let current = event.chat.notificationSettings
+            if current.useDefaultShowPreview || current.showPreview {
+                let hidden = current.copyWith(showPreview: false, useDefaultShowPreview: false)
+                Task {
+                    try? await client.setChatNotificationSettings(chatId: event.chat.id, notificationSettings: hidden)
+                }
+            }
+        }
+        switch update {
         case .updateConnectionState(let state):
             self.updateConnectionState(state: state.state)
         case .updateAuthorizationState(let state):

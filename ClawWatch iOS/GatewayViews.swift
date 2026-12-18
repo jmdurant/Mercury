@@ -1,4 +1,9 @@
 import SwiftUI
+#if os(watchOS)
+import WatchKit
+#else
+import UIKit
+#endif
 import AgentCore
 
 /// Both Apple apps can pair directly. The phone can also relay a separate code to the Watch.
@@ -186,6 +191,109 @@ struct GatewayStatus: View {
     }
 }
 
+/// Voice belongs to the displayed agent. Never retarget a running call or
+/// use the global default when a chat explicitly selects the gateway default.
+struct AgentVoiceControls: View {
+    let agentID: String
+    var linkedName: String? = nil
+    var openChat: (() -> Void)? = nil
+
+    private let voice = LiveVoiceService.shared
+    @Environment(\.scenePhase) private var phase
+    @GestureState private var pressing = false
+    private var mine: Bool { voice.conversationAgentID == agentID }
+    private var active: Bool { mine && voice.callActive }
+    private var handsFree: Bool { active && !voice.inputMode.pushToTalk }
+    private var status: String {
+        if voice.state == .connecting { return "Connecting…" }
+        if voice.isSpeaking { return "Speaking" }
+        switch voice.inputMode {
+        case .held: return "Mic on"
+        case .released: return "Mic off"
+        case .handsFree: return "Listening"
+        case .muted: return "Muted"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let linkedName { Text("Telegram text · Voice with " + linkedName).font(.caption) }
+            #if os(iOS)
+            if PTTChannelService.shared.isJoined {
+                Button("Leave system Push-to-Talk") { PTTChannelService.shared.leave() }
+            } else { actions }
+            #else
+            actions
+            #endif
+        }
+        .onChange(of: pressing) { _, down in
+            if down, phase == .active { voice.beginConversation(agentID: agentID, holding: true) }
+            else if mine { voice.releaseHold() }
+        }
+        .onChange(of: phase) { _, next in
+            if next != .active && mine { voice.releaseHold() }
+        }
+        .onDisappear { if mine { voice.stop() } }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if voice.callActive && !mine {
+            Button("End other voice session") { voice.stop() }.tint(.red)
+            if let openChat { Button("Chat", action: openChat) }
+        } else {
+            #if os(watchOS)
+            if !handsFree { holdButton }
+            #endif
+            HStack {
+                if handsFree {
+                    Button(voice.inputMode == .muted ? "Unmute" : "Mute") { voice.toggleMute() }
+                        .disabled(voice.state != .live)
+                } else {
+                    Button("Talk") { voice.beginConversation(agentID: agentID, holding: false) }
+                        .disabled(pressing)
+                        .tint(.blue)
+                    #if os(iOS)
+                    holdButton
+                    #endif
+                }
+                if active {
+                    Button("End") { voice.stop() }.tint(.red)
+                } else if let openChat {
+                    Button("Chat", action: openChat)
+                }
+            }
+            .buttonStyle(.bordered)
+            #if os(iOS)
+            .controlSize(.large)
+            #endif
+            if mine, let error = voice.lastError {
+                Text(error).font(.caption).foregroundStyle(.red)
+            } else if active {
+                Text(status).font(.caption.bold()).foregroundStyle(.secondary)
+                if let notice = voice.notice { Text(notice).font(.caption) }
+                if !voice.userTranscript.isEmpty { Text(voice.userTranscript).font(.caption).lineLimit(2) }
+                if !voice.assistantTranscript.isEmpty { Text(voice.assistantTranscript).lineLimit(3) }
+            }
+        }
+    }
+
+    private var holdButton: some View {
+        VStack(spacing: 3) {
+            #if os(watchOS)
+            Image(systemName: "mic.fill").font(.title3)
+            #endif
+            Text(pressing ? (voice.state == .connecting ? "Keep holding…" : "Release to finish") : "Hold to talk")
+                .font(.headline)
+        }
+        .frame(maxWidth: .infinity, minHeight: openChat == nil ? 46 : 72)
+        .background(pressing ? Color.red.opacity(0.25) : Color.blue.opacity(0.2), in: Capsule())
+        .contentShape(Capsule())
+        .gesture(DragGesture(minimumDistance: 0).updating($pressing) { _, value, _ in value = true })
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Keep pressing to speak. Release to stop the microphone.")
+    }
+}
+
 struct GatewayConversation: View {
     let agentID: String
     let name: String
@@ -193,8 +301,73 @@ struct GatewayConversation: View {
     private let chat = OpenClawNodeService.shared.chat
     @State private var draft = ""
     @Environment(\.scenePhase) private var phase
+    @State private var showPrivacy = false
+
+    #if os(watchOS)
+    @State private var typing = false
+    #endif
 
     var body: some View {
+        Group {
+            #if os(watchOS)
+            if typing {
+                messages
+                    .toolbar {
+                        Button("Voice", systemImage: "waveform") { typing = false }
+                    }
+            } else {
+                ScrollView {
+                    AgentVoiceControls(agentID: agentID, openChat: { typing = true })
+                }
+            }
+            #else
+            messages
+            #endif
+        }
+        .navigationTitle(name)
+        .toolbar {
+            #if os(watchOS)
+            if typing {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Saved chat", systemImage: "info.circle") { showPrivacy = true }
+                }
+            }
+            #else
+            Button("Saved chat") { showPrivacy = true }
+            #endif
+        }
+        .alert("Chat privacy", isPresented: $showPrivacy) {
+            if let url = node.controlURL {
+                Button("Open Control UI") {
+                    #if os(watchOS)
+                    WKApplication.shared().openSystemURL(url)
+                    #else
+                    UIApplication.shared.open(url)
+                    #endif
+                }
+            }
+            Button("Close", role: .cancel) {}
+        } message: { Text(ChatPrivacy.gatewayNotice) }
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .onAppear { connect() }
+        .onDisappear { chat.close() }
+        .onChange(of: LiveVoiceService.shared.conversationAgentID) { previous, next in
+            if previous == agentID && next == nil { chat.refreshAfterVoice(agentID: agentID) }
+        }
+        .onChange(of: chat.failedDraft) { _, text in if let text, draft.isEmpty { draft = text } }
+        .onChange(of: node.status) { _, status in
+            if status == .connected && phase == .active { connect() }
+            if status == .pending || status == .error { chat.fail(node.lastEvent) }
+        }
+        .onChange(of: phase) { _, state in
+            if state == .background { chat.close() }
+            if state == .active && node.status == .connected && !chat.ready { connect() }
+        }
+    }
+
+    private var messages: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
@@ -222,32 +395,27 @@ struct GatewayConversation: View {
             .onChange(of: chat.reply) { _, _ in proxy.scrollTo("end") }
         }
         .safeAreaInset(edge: .bottom) {
-            HStack {
-                TextField("Message", text: $draft)
-                    #if os(iOS)
-                    .textFieldStyle(.roundedBorder)
-                    #endif
-                Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
-                    .accessibilityLabel("Send")
-                    .disabled(!chat.ready || chat.waiting || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            VStack(spacing: 6) {
+                #if os(iOS)
+                AgentVoiceControls(agentID: agentID)
+                #endif
+                composer
             }
             .padding(.horizontal)
             .padding(.vertical, 4)
         }
-        .navigationTitle(name)
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .onAppear { connect() }
-        .onDisappear { chat.close() }
-        .onChange(of: chat.failedDraft) { _, text in if let text, draft.isEmpty { draft = text } }
-        .onChange(of: node.status) { _, status in
-            if status == .connected && phase == .active { connect() }
-            if status == .pending || status == .error { chat.fail(node.lastEvent) }
-        }
-        .onChange(of: phase) { _, state in
-            if state == .background { chat.close() }
-            if state == .active && node.status == .connected && !chat.ready { connect() }
+    }
+
+    private var composer: some View {
+        HStack {
+            TextField("Message", text: $draft)
+                #if os(iOS)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(send)
+                #endif
+            Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                .accessibilityLabel("Send")
+                .disabled(!chat.ready || chat.waiting || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 
@@ -280,14 +448,137 @@ struct GatewayChats: View {
     var body: some View {
         if node.agents.isEmpty {
             Button { selection = .init(id: node.agentsDefaultId, name: "Agent") } label: {
-                Label("Message agent", systemImage: "message.fill")
+                Label("Gateway agent", systemImage: "person.crop.circle")
             }
         } else {
             ForEach(node.agents) { agent in
                 Button { selection = agent } label: {
-                    Label(agent.name, systemImage: "message.fill")
+                    Label(agent.name, systemImage: "person.crop.circle")
                 }
             }
         }
+    }
+}
+
+/// Keep action approval accessible without a Telegram login or a paired phone.
+struct DeviceActionPrompts: ViewModifier {
+    @Environment(\.scenePhase) private var phase
+    #if os(watchOS)
+    @Environment(\.isLuminanceReduced) private var dimmed
+    #endif
+    private let review = DeviceActionReview.shared
+
+    func body(content: Content) -> some View {
+        let pending = review.pending
+        content
+            .onChange(of: phase, initial: true) { _, next in
+                #if os(watchOS)
+                review.foreground = next == .active && !dimmed
+                #else
+                review.foreground = next == .active
+                #endif
+            }
+            #if os(watchOS)
+            .onChange(of: dimmed) { _, reduced in
+                review.foreground = phase == .active && !reduced
+            }
+            #endif
+            .sheet(item: Binding(get: { pending }, set: { value in
+                if value == nil, let pending { review.answer(pending.id, allow: false) }
+            })) { request in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(request.source).font(.caption).foregroundStyle(.secondary)
+                        Text(request.action.kind.label + "?").font(.headline)
+                        Text(verbatim: request.action.detail).fixedSize(horizontal: false, vertical: true)
+                        #if os(watchOS)
+                        if request.action.kind == .link {
+                            Text("Only links supported by watchOS can open here.").font(.caption)
+                        }
+                        #else
+                        if request.action.kind == .shortcut {
+                            Text("This runs the saved Shortcut on your iPhone.").font(.caption)
+                        }
+                        #endif
+                        Button("Allow once") { review.answer(request.id, allow: true) }
+                            .buttonStyle(.borderedProminent)
+                        Button("Decline", role: .cancel) { review.answer(request.id, allow: false) }
+                            .buttonStyle(.bordered)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+                }
+                .onDisappear { review.answer(request.id, allow: false) }
+                #if os(iOS)
+                .presentationDetents([.medium, .large])
+                #endif
+            }
+    }
+}
+
+struct DeviceActionSettings: View {
+    private let review = DeviceActionReview.shared
+
+    private func modePicker(_ kind: DeviceAction.Kind) -> some View {
+        Picker(kind.label, selection: Binding(
+            get: { review.mode(for: kind) },
+            set: { review.setMode($0, for: kind) }
+        )) {
+            ForEach(DeviceAction.Mode.allCases) { mode in
+                Text(mode.label).tag(mode)
+            }
+        }
+        #if os(watchOS)
+        .pickerStyle(.navigationLink)
+        #endif
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(DeviceAction.Kind.common) { kind in modePicker(kind) }
+                #if os(iOS)
+                modePicker(.reminder)
+                #endif
+            } header: {
+                Text("OpenClaw & Telegram")
+            } footer: {
+                Text("Automatic actions run without asking for your paired gateway and Telegram chats marked as agents. Ask every time needs the app open.")
+            }
+            Section {
+                modePicker(.telegramCall)
+                modePicker(.music)
+            } header: {
+                Text("Telegram only")
+            } footer: {
+                Text("Calls require one matching contact. Music also requires Media access.")
+            }
+            #if os(iOS)
+            Section {
+                modePicker(.shortcut)
+                if review.mode(for: .shortcut) != .disabled {
+                    TextField("Exact Shortcut name", text: Binding(
+                        get: { review.shortcutName },
+                        set: { review.shortcutName = $0 }
+                    ))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                }
+            } header: {
+                Text("OpenClaw only")
+            } footer: {
+                Text("Only the named Shortcut can run. Leave the name blank to allow none. No input is passed to it.")
+            }
+            #endif
+            Section {
+                #if os(iOS)
+                Text("Enable Actions in Agent settings. Directions also require Location and reminders require Calendar.")
+                #else
+                Text("Enable Actions in Agent settings. Directions also require Location.")
+                #endif
+            }
+            .font(.footnote).foregroundStyle(.secondary)
+        }
+        .navigationTitle("App actions")
     }
 }

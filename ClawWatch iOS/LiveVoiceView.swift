@@ -92,10 +92,13 @@ struct LiveVoiceView: View {
                 }
                 .padding()
             }
-            .navigationTitle(isPerChat ? "Live Voice" : "Live Voice")
+            .navigationTitle("Voice options")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { voice.stop(); isPresented = false }
+                    Button("Done") {
+                        if !ptt.isJoined && voice.conversationAgentID == nil { voice.stop() }
+                        isPresented = false
+                    }
                 }
             }
         }
@@ -147,7 +150,7 @@ struct LiveVoiceView: View {
     private var agentConfig: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(isPerChat ? "Agent id for \(agentLabel)" : "Default agent id")
+                Text(isPerChat ? "Agent for \(agentLabel)" : "Default agent")
                     .font(.caption).foregroundStyle(.secondary)
 
                 // Agents from the gateway roster (if available) merged with the
@@ -252,9 +255,12 @@ struct LiveVoiceView: View {
 
     private var statusText: String {
         switch voice.state {
-        case .idle: return "Not connected"
+        case .idle: return "Ready"
         case .connecting: return "Connecting…"
-        case .live: return "Listening"
+        case .live:
+            if ptt.isJoined { return ptt.isTransmitting ? "Transmitting…" : "System PTT ready" }
+            if !voice.inputMode.captures { return "Mic off" }
+            return voice.isSpeaking ? "Speaking" : "Listening"
         case .error: return voice.lastError ?? "Voice could not connect. Try again."
         }
     }

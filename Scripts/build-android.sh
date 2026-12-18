@@ -20,7 +20,9 @@ swift build --triple arm64-apple-ios --sdk "$android_preflight_sdk" \
 
 mode=debug
 if [[ "${1:-}" == --release ]]; then mode=release; shift; fi
-output="${AOD_ANDROID_OUTPUT:-$repo/build/android}"
+default_output="$repo/build/android"
+if [[ "${AOD_WEAR:-0}" == 1 ]]; then default_output="$repo/build/android-wear"; fi
+output="${AOD_ANDROID_OUTPUT:-$default_output}"
 mkdir -p "$output/tmp"
 output="$(cd "$output" && pwd -P)"
 export TMPDIR="$output/tmp/"

@@ -14,6 +14,12 @@ struct TelegramChatRow: Identifiable, Hashable, Codable {
     let subtitle: String
     let unread: Int
     let date: Int
+    let secretState: String
+    let timer: Int
+    let canStartSecret: Bool
+    let source: Int64?
+    var secret: Bool { !secretState.isEmpty }
+    var displayTitle: String { secret ? "🔒 " + title : title }
 }
 
 struct TelegramMessageRow: Identifiable, Hashable, Codable {
@@ -22,6 +28,14 @@ struct TelegramMessageRow: Identifiable, Hashable, Codable {
     let text: String
     let date: Int
     let isOutgoing: Bool
+    let kind: String
+    let fileId: Int?
+    let duration: Int?
+    let oldId: Int64?
+    let failed: Bool?
+    let automatic: Bool?
+
+    var playbackKey: String { "\(chatId):\(id)" }
 }
 
 enum TelegramAuthState: String {
@@ -90,6 +104,11 @@ enum TalkModel: String, CaseIterable, Identifiable {
 @Observable
 final class AppViewModel {
     static let shared = AppViewModel()
+    #if os(Android)
+    let isWatch = AndroidPlatform.shared.isWatch()
+    #else
+    let isWatch = false
+    #endif
 
     // MARK: - Persisted Settings (mirrored for reactive SwiftUI bindings)
     var gatewayURL: String { didSet { UserDefaults.standard.set(gatewayURL, forKey: "ocGatewayURL") } }
@@ -109,29 +128,74 @@ final class AppViewModel {
     var customVoiceToken: String { didSet { PlatformSecrets.save("liveVoiceToken", value: customVoiceToken) } }
     var autoStopOnSilence: Bool { didSet { UserDefaults.standard.set(autoStopOnSilence, forKey: "liveVoiceAutoStop") } }
     var silenceTimeout: Double { didSet { UserDefaults.standard.set(min(30, max(3, silenceTimeout)), forKey: "liveVoiceSilenceTimeout") } }
+    var allowForecast = UserDefaults.standard.bool(forKey: "allowForecast") {
+        didSet { UserDefaults.standard.set(allowForecast, forKey: "allowForecast") }
+    }
+    var naturalQuestions = UserDefaults.standard.bool(forKey: "naturalQuestions") {
+        didSet { UserDefaults.standard.set(naturalQuestions, forKey: "naturalQuestions") }
+    }
+    var reminders: [String] = [] {
+        didSet { Self.saveStringArray(reminders, forKey: "localReminders") }
+    }
     var commandToken: String { didSet { PlatformSecrets.save("agentToken", value: commandToken) } }
     var telegramApiIdOverride: String { didSet { UserDefaults.standard.set(telegramApiIdOverride, forKey: "tgApiId") } }
     var telegramApiHashOverride: String { didSet { PlatformSecrets.save("tgApiHash", value: telegramApiHashOverride) } }
 
-    // MARK: - Navigation & Tab Selection
-    var voiceTabRequest = 0
-
     // MARK: - Telegram (TDLib) Runtime State
     var telegramAuthState: TelegramAuthState = .idle
     var telegramError: String?
+    var privacyBusy = false
+    var privacyError: String?
+    var newSecret: TelegramChatRow?
+    var timers: [Int64: Int] = [:]
+    var controlURL: URL? { ChatPrivacy.dashboard(activeNodeURL) }
+
+    func updatePrivacy(_ chat: TelegramChatRow, timer: Int?) {
+        guard !privacyBusy, telegramAuthState == .ready else { return }
+        privacyError = nil
+        #if os(Android)
+        if let timer, ChatPrivacy.timers(secret: chat.secret).contains(timer) {
+            privacyBusy = true
+            AndroidPlatform.shared.tdlibSetTimer(chat: chat.id, seconds: timer)
+        } else if timer == nil && chat.canStartSecret {
+            newSecret = nil
+            privacyBusy = true
+            AndroidPlatform.shared.tdlibCreateSecret(chat: chat.id)
+        }
+        #endif
+    }
+
+    func state(for chat: TelegramChatRow) -> String {
+        telegramChats.first(where: { $0.id == chat.id })?.secretState ?? chat.secretState
+    }
     var telegramChats: [TelegramChatRow] = []
     var isLoadingChats: Bool = false
+    var selectedTab = "node"
+    var telegramPath: [TelegramChatRow] = []
+    var pendingChat: Int64?
     var activeChatId: Int64?
     var activeChatMessages: [TelegramMessageRow] = []
     var pinnedChatIds: Set<Int64> = []
     var assistantChatIds: Set<Int64> = []
+    var autoplayChats: Set<Int64> = []
+    private var deletedMessageIDs = Set<Int64>()
+    var recordingChat: Int64?
+    var playingNote = ""
+    private(set) var linkedAgents: [String: String] = [:]
+    private var historyRevision = 0
 
     // MARK: - Consent & Audit
     var consentRevision: Int = 0
     var auditLog: [String] = []
 
     // MARK: - Node Runtime State
-    var nodeStatus: NodeStatus = .idle
+    var nodeStatus: NodeStatus = .idle {
+        didSet {
+            if oldValue == .connected && nodeStatus != .connected {
+                actionReview.cancelGatewayRequest()
+            }
+        }
+    }
     var nodeLastEvent: String = ""
     var connectedViaRemote: Bool = false
     var agents: [OpenClawAgent] = []
@@ -158,8 +222,8 @@ final class AppViewModel {
     private let deviceFamilyName = "android"
     private let nodeCommands = [
         "battery.get", "location.get", "health.snapshot", "device.info",
-        "heart.get", "steps.get", "sleep.get", "calendar.get", "system.notify",
-    ]
+        "heart.get", "steps.get", "sleep.get", "calendar.get", "system.notify", "workout.get", "weather.get",
+    ] + DeviceAction.Kind.android.map(\.rawValue)
     private var telegramStarted = false
     private var chatsRefreshWork: DispatchWorkItem?
 
@@ -240,10 +304,88 @@ final class AppViewModel {
         commandToken = PlatformSecrets.load("agentToken")
         telegramApiIdOverride = d.string(forKey: "tgApiId") ?? ""
         telegramApiHashOverride = PlatformSecrets.load("tgApiHash")
+        reminders = Self.loadStringArray(forKey: "localReminders")
+        autoplayChats = Set(Self.loadInt64Array(forKey: "telegramAutoplay"))
+        if let raw = d.string(forKey: "chatAgents"),
+           let links = try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8)) {
+            linkedAgents = links
+        }
         pinnedChatIds = Set(Self.loadInt64Array(forKey: "pinnedChatIds"))
         assistantChatIds = Set(Self.loadInt64Array(forKey: "assistantChatIds"))
         auditLog = Self.loadStringArray(forKey: "agentAuditLog").reversed()
         observeChat()
+        observeAction()
+    }
+
+    let actionReview = DeviceActionReview(
+        load: { UserDefaults.standard.string(forKey: $0) },
+        save: { UserDefaults.standard.set($1, forKey: $0) }
+    )
+    private(set) var pendingAction: DeviceActionReview.Request?
+    private func observeAction() {
+        pendingAction = withObservationTracking {
+            actionReview.pending
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeAction() }
+        }
+    }
+
+    func actionMode(_ kind: DeviceAction.Kind) -> DeviceAction.Mode {
+        _ = consentRevision
+        return actionReview.mode(for: kind)
+    }
+
+    func setActionMode(_ mode: DeviceAction.Mode, for kind: DeviceAction.Kind) {
+        actionReview.setMode(mode, for: kind)
+        consentRevision += 1
+    }
+
+    var allowedPackage: String {
+        _ = consentRevision
+        return actionReview.androidPackage
+    }
+
+    func chooseApp() {
+        #if os(Android)
+        AndroidPlatform.shared.selectLauncher { name in
+            Task { @MainActor in
+                self.actionReview.androidPackage = name
+                self.consentRevision += 1
+            }
+        }
+        #endif
+    }
+
+    private func openAction(_ action: DeviceAction, telegramChat: Int64? = nil,
+                            timeoutMs: Int = 25000) async throws -> String {
+        let generation = connectionGeneration
+        let mode = try await actionReview.request(action, telegramChat: telegramChat, timeoutMs: timeoutMs)
+        guard actionReview.canPerform(action, under: mode) else { throw ActionFailure.cancelled }
+        if let telegramChat {
+            guard assistantChatIds.contains(telegramChat) else { throw ActionFailure.cancelled }
+        } else {
+            guard generation == connectionGeneration, nodeStatus == .connected else { throw ActionFailure.cancelled }
+        }
+        let required = AgentTrustPolicy.requiredConsents(for: action.kind.rawValue)
+        guard AgentTrustPolicy.consentDenial(requiring: required, isConsented: isConsented) == nil else {
+            throw ActionFailure.disabled
+        }
+        let result: String
+        switch action.kind {
+        case .reminder:
+            guard reminders.count < 200 else { throw ActionFailure("UNAVAILABLE", "Complete some reminders first.") }
+            reminders.append(action.value)
+            result = "Saved in AgentOnDemand reminders."
+        case .launchApp:
+            guard PlatformSensors.launchSelected(action.value) else { throw ActionFailure.unavailable }
+            result = "Requested the selected app."
+        default:
+            guard let url = action.launchURL(android: true),
+                  PlatformSensors.openExternalURL(url.absoluteString) else { throw ActionFailure.unavailable }
+            result = "Sent the link to Android."
+        }
+        recordAudit((mode == .automatic ? "automatic " : "approved ") + action.kind.rawValue)
+        return result
     }
 
     // AgentCore uses standard Swift Observation. Publish its snapshot from
@@ -507,21 +649,77 @@ final class AppViewModel {
                 guard let data = json.data(using: .utf8),
                       let rows = try? JSONDecoder().decode([TelegramChatRow].self, from: data) else { return }
                 self.telegramChats = rows.sorted { $0.date > $1.date }
+                self.routeToChat()
             }
         }
     }
 
+    func routeToChat() {
+        guard let pendingChat, let chat = telegramChats.first(where: { $0.id == pendingChat }) else { return }
+        self.pendingChat = nil
+        telegramPath = [chat]
+    }
+
+    func voiceAgent(for chat: TelegramChatRow) -> String? {
+        guard !chat.secret else { return nil }
+        if let explicit = linkedAgents[String(chat.id)] { return explicit }
+        let title = OpenClawVoiceRouting.normalizeName(chat.title)
+        guard !title.isEmpty else { return nil }
+        let matches = agents.filter { OpenClawVoiceRouting.normalizeName($0.name) == title }
+        if matches.count == 1 { return matches[0].id }
+        guard assistantChatIds.contains(chat.id) else { return nil }
+        let id = OpenClawVoiceRouting.defaultAgentId(fromTitle: chat.title)
+        return id.isEmpty ? nil : id
+    }
+
+    func linkAgent(_ agentId: String, to chat: Int64) {
+        let id = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        linkedAgents[String(chat)] = id.isEmpty ? nil : id
+        if let data = try? JSONEncoder().encode(linkedAgents) {
+            UserDefaults.standard.set(String(decoding: data, as: UTF8.self), forKey: "chatAgents")
+        }
+    }
+
+    func setAutoplay(_ enabled: Bool, chat: Int64) {
+        if enabled { autoplayChats.insert(chat) }
+        else { autoplayChats.remove(chat); PlatformTelegram.stopPlaying() }
+        Self.saveInt64Array(Array(autoplayChats), forKey: "telegramAutoplay")
+    }
+
+    func playNote(_ row: TelegramMessageRow, automatic: Bool = false) {
+        guard !callActive, recordingChat == nil, let file = row.fileId, row.kind == "voice" else { return }
+        if !automatic && playingNote == row.playbackKey { PlatformTelegram.stopPlaying() }
+        else { PlatformTelegram.play(row, fileID: file, automatic: automatic) }
+    }
+
+    func recordNote(chat: Int64) {
+        guard activeChatId == chat, !callActive, recordingChat == nil else { return }
+        let error = PlatformTelegram.record(chat)
+        if error.isEmpty { recordingChat = chat; telegramError = nil }
+        else { telegramError = error }
+    }
+
+    func finishNote(send: Bool, once: Bool = false) {
+        guard let chat = recordingChat else { return }
+        recordingChat = nil
+        PlatformTelegram.finishRecording(send: send && activeChatId == chat && actionReview.foreground, once: once)
+    }
+
     func openTelegramChat(_ chatId: Int64) {
+        historyRevision += 1
+        let revision = historyRevision
         activeChatId = chatId
+        deletedMessageIDs.removeAll()
         activeChatMessages = []
         PlatformTelegram.openChat(chatId)
         PlatformTelegram.loadHistory(chatId: chatId, limit: 40) { [weak self] json in
             Task { @MainActor in
-                guard let self, self.activeChatId == chatId,
+                guard let self, self.activeChatId == chatId, self.historyRevision == revision,
                       let data = json.data(using: .utf8),
                       let rows = try? JSONDecoder().decode([TelegramMessageRow].self, from: data) else { return }
-                self.activeChatMessages = rows
-                if let last = rows.last {
+                let liveIDs = Set(self.activeChatMessages.map(\.id))
+                self.activeChatMessages = rows.filter { !liveIDs.contains($0.id) && !self.deletedMessageIDs.contains($0.id) } + self.activeChatMessages
+                if let last = self.activeChatMessages.last {
                     PlatformTelegram.markRead(chatId: chatId, messageId: last.id)
                 }
             }
@@ -529,6 +727,9 @@ final class AppViewModel {
     }
 
     func closeTelegramChat() {
+        finishNote(send: false)
+        PlatformTelegram.stopPlaying()
+        historyRevision += 1
         if let chatId = activeChatId {
             PlatformTelegram.closeChat(chatId)
         }
@@ -549,21 +750,10 @@ final class AppViewModel {
     }
 
     func toggleAssistantChat(_ chatId: Int64) {
+        guard telegramChats.contains(where: { $0.id == chatId && !$0.secret }) else { return }
         if assistantChatIds.contains(chatId) { assistantChatIds.remove(chatId) }
         else { assistantChatIds.insert(chatId) }
         Self.saveInt64Array(Array(assistantChatIds), forKey: "assistantChatIds")
-    }
-
-    func startLiveVoiceForChat(_ chat: TelegramChatRow) {
-        let normTitle = OpenClawVoiceRouting.normalizeName(chat.title)
-        if let matched = agents.first(where: { OpenClawVoiceRouting.normalizeName($0.name) == normTitle }) {
-            defaultAgentId = matched.id
-        } else {
-            let slug = OpenClawVoiceRouting.defaultAgentId(fromTitle: chat.title)
-            if !slug.isEmpty { defaultAgentId = slug }
-        }
-        voiceTabRequest += 1
-        startVoice()
     }
 
     private func scheduleChatsRefresh() {
@@ -588,9 +778,46 @@ final class AppViewModel {
                 telegramAuthState = .ready
                 telegramError = nil
                 scheduleChatsRefresh()
-            case "logging_out": telegramAuthState = .loggingOut
+            case "logging_out":
+                telegramAuthState = .loggingOut
+                newSecret = nil
+                timers = [:]
+                privacyBusy = false
+                privacyError = nil
+                closeTelegramChat()
+                telegramPath = []
+                pendingChat = nil
+                autoplayChats.removeAll()
+                linkedAgents.removeAll()
+                assistantChatIds.removeAll()
+                pinnedChatIds.removeAll()
+                for key in ["telegramAutoplay", "chatAgents", "assistantChatIds", "pinnedChatIds"] {
+                    UserDefaults.standard.removeObject(forKey: key)
+                }
             default: telegramAuthState = .idle
             }
+        case "timer", "timer_saved":
+            if kind == "timer_saved" { privacyBusy = false }
+            let parts = payload.split(separator: ":")
+            if parts.count == 2, let chat = Int64(parts[0]), let seconds = Int(parts[1]) {
+                timers[chat] = seconds
+            }
+        case "secret_created":
+            privacyBusy = false
+            guard telegramAuthState == .ready,
+                  let row = try? JSONDecoder().decode(TelegramChatRow.self, from: Data(payload.utf8)),
+                  row.secret else { return }
+            newSecret = row
+            if !telegramChats.contains(where: { $0.id == row.id }) { telegramChats.insert(row, at: 0) }
+            scheduleChatsRefresh()
+        case "privacy_error":
+            privacyBusy = false
+            privacyError = payload
+        case "end_voice": stopVoice()
+        case "record_error":
+            recordingChat = nil
+            telegramError = payload
+        case "playing": playingNote = payload
         case "error":
             telegramError = payload
         case "chats_dirty":
@@ -606,21 +833,25 @@ final class AppViewModel {
                 }
                 PlatformTelegram.markRead(chatId: msg.chatId, messageId: msg.id)
             }
-            if !msg.isOutgoing, assistantChatIds.contains(msg.chatId) {
+            guard msg.automatic == true else { return }
+            if !msg.isOutgoing, msg.kind == "voice", autoplayChats.contains(msg.chatId),
+               actionReview.foreground, abs(Date().timeIntervalSince1970 - Double(msg.date)) < 60 {
+                playNote(msg, automatic: true)
+            }
+            if !msg.isOutgoing, msg.kind == "text", assistantChatIds.contains(msg.chatId) {
                 handleAssistantTelegramCommand(msg)
             }
-        case "message_content":
-            guard let data = payload.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let chatId = (obj["chatId"] as? NSNumber)?.int64Value,
-                  let messageId = (obj["messageId"] as? NSNumber)?.int64Value,
-                  let text = obj["text"] as? String,
-                  activeChatId == chatId,
-                  let idx = activeChatMessages.firstIndex(where: { $0.id == messageId }) else { return }
-            let old = activeChatMessages[idx]
-            activeChatMessages[idx] = TelegramMessageRow(
-                id: old.id, chatId: old.chatId, text: text, date: old.date, isOutgoing: old.isOutgoing
-            )
+        case "sent", "message_content":
+            guard let msg = try? JSONDecoder().decode(TelegramMessageRow.self, from: Data(payload.utf8)),
+                  activeChatId == msg.chatId else { return }
+            if let idx = activeChatMessages.firstIndex(where: { $0.id == (msg.oldId ?? msg.id) }) {
+                activeChatMessages[idx] = msg
+                if msg.oldId != nil {
+                    activeChatMessages = activeChatMessages.enumerated().filter {
+                        $0.offset == idx || $0.element.id != msg.id
+                    }.map(\.element)
+                }
+            }
         case "delete_messages":
             guard let data = payload.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -628,6 +859,10 @@ final class AppViewModel {
                   let ids = (obj["messageIds"] as? [NSNumber])?.map({ $0.int64Value }),
                   activeChatId == chatId else { return }
             let deleted = Set(ids)
+            deletedMessageIDs.formUnion(deleted)
+            if activeChatMessages.contains(where: { deleted.contains($0.id) && $0.playbackKey == playingNote }) {
+                PlatformTelegram.stopPlaying()
+            }
             activeChatMessages.removeAll { deleted.contains($0.id) }
         default:
             break
@@ -641,8 +876,11 @@ final class AppViewModel {
             guard rawText.hasPrefix(prefix) else { return }
             rawText = "#" + rawText.dropFirst(prefix.count)
         }
-        let text = rawText.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.hasPrefix("#") else { return }
+        var text = rawText.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.hasPrefix("#") {
+            guard naturalQuestions, commandToken.isEmpty, let command = AgentReadQuery.command(for: text) else { return }
+            text = command
+        }
 
         // Mark silent command read immediately
         PlatformTelegram.markRead(chatId: message.chatId, messageId: message.id)
@@ -665,16 +903,30 @@ final class AppViewModel {
             response = "session: \(sessionId)"
         } else if text == "#capabilities" || text == "#caps" {
             response = """
-            {"platform":"android","health_connect":\(PlatformSensors.isHealthConnectAvailable()),"commands":["#json","#status","#capabilities","#session","#heart","#steps","#sleep","#calendar","#location","#battery","#open","#alert","#notify","#help"]}
+            {"platform":"android","health_connect":\(PlatformSensors.isHealthConnectAvailable()),"commands":["#json","#status","#capabilities","#session","#heart","#steps","#sleep","#health","#workout","#weather","#calendar","#reminders","#location","#battery","#open","#navigate","#remind","#alert","#notify","#help"]}
             """
-        } else if text == "#status" || text == "#full" || text == "#dump" {
+        } else if text == "#workout" {
+            response = PlatformSensors.workoutSummary() ?? "No recent workout available."
+        } else if text == "#weather" {
+            Task { @MainActor in
+                let result = await self.weatherResult()
+                guard self.assistantChatIds.contains(message.chatId), self.isConsented(.location) else { return }
+                let text = result["summary"] as? String ?? result["error"] as? String ?? "Forecast unavailable."
+                PlatformTelegram.sendText(chatId: message.chatId, text: text)
+            }
+            return
+        } else if text == "#reminder" || text == "#reminders" {
+            response = reminders.first.map { "Next reminder: " + $0 } ?? "No pending reminders."
+        } else if text == "#status" || text == "#full" || text == "#dump" || text == "#health" {
             var parts: [String] = []
             if let hr = PlatformSensors.latestHeartRateBpm() { parts.append("Heart rate: \(hr) bpm") }
             if let steps = PlatformSensors.todaySteps() { parts.append("Steps today: \(steps)") }
             if let sleep = PlatformSensors.sleepSummary() { parts.append(sleep) }
-            if let cal = PlatformSensors.calendarSummary() { parts.append(cal) }
-            if let loc = PlatformSensors.lastKnownLocation() { parts.append(String(format: "Location: %.4f, %.4f", loc.lat, loc.lon)) }
-            if let bat = PlatformSensors.batterySummary() { parts.append(bat) }
+            if text != "#health" {
+                if let cal = PlatformSensors.calendarSummary() { parts.append(cal) }
+                if let loc = PlatformSensors.lastKnownLocation() { parts.append(String(format: "Location: %.4f, %.4f", loc.lat, loc.lon)) }
+                if let bat = PlatformSensors.batterySummary() { parts.append(bat) }
+            }
             response = parts.isEmpty ? "No sensor data available" : parts.joined(separator: "\n")
         } else if text == "#heart" || text == "#hr" || text == "#heartrate" {
             response = PlatformSensors.latestHeartRateBpm().map { "Heart rate: \($0) bpm" }
@@ -688,14 +940,19 @@ final class AppViewModel {
             response = PlatformSensors.lastKnownLocation().map { String(format: "Location: %.4f, %.4f", $0.lat, $0.lon) }
         } else if text == "#battery" || text == "#bat" {
             response = PlatformSensors.batterySummary()
-        } else if text.hasPrefix("#open ") {
-            let raw = String(rawText.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-            if let url = AgentTrustPolicy.allowedOpenURL(raw) {
-                _ = PlatformSensors.openExternalURL(url.absoluteString)
-                response = "Opening \(url.absoluteString)"
-            } else {
-                response = "Only http:// and https:// URLs are allowed"
+        } else if let kind = DeviceAction.Kind.telegramCommand(text), DeviceAction.Kind.android.contains(kind) {
+            let value = String(rawText.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { !$0.isWhitespace }))
+            Task { @MainActor in
+                let result: String
+                do {
+                    result = try await self.openAction(DeviceAction(kind: kind, value: value), telegramChat: message.chatId)
+                } catch let failure as ActionFailure {
+                    self.recordAudit(failure.code + " " + kind.rawValue)
+                    result = failure.message
+                } catch { result = "Could not open the requested app." }
+                PlatformTelegram.sendText(chatId: message.chatId, text: result)
             }
+            return
         } else if text.hasPrefix("#alert ") {
             let body = String(rawText.dropFirst(7)).trimmingCharacters(in: .whitespaces)
             response = PlatformSensors.postNotification(title: "Agent Alert", body: body, critical: true) ? nil : "Android notifications are disabled or unavailable."
@@ -706,8 +963,9 @@ final class AppViewModel {
             response = """
             Available Android commands:
             #status #json #capabilities #session
-            #heart #steps #sleep #calendar #location #battery
-            #open <https://url> #alert <text> #notify <text>
+            #health #heart #steps #sleep #workout #calendar #location #weather #battery
+            #reminders #remind <title>
+            #open <https://url> #navigate <destination> #alert <text> #notify <text>
             """
         } else {
             response = nil
@@ -1004,17 +1262,32 @@ final class AppViewModel {
                 invalidParams = true
             }
         }
-        let result: [String: Any]
-        if invalidParams {
-            result = ["error": "paramsJSON must contain a JSON object", "code": "INVALID_PARAMS"]
-        } else {
-            result = executeNodeCommand(command, params: params)
+        let generation = connectionGeneration
+        let timeoutMs = payload["timeoutMs"] as? Int ?? 25000
+        Task { @MainActor in
+            guard self.connectionGeneration == generation, self.nodeStatus == .connected else { return }
+            let result: [String: Any]
+            if invalidParams {
+                result = ["error": "paramsJSON must contain a JSON object", "code": "INVALID_PARAMS"]
+            } else {
+                result = await self.executeNodeCommand(command, params: params, timeoutMs: timeoutMs)
+            }
+            guard self.connectionGeneration == generation, self.nodeStatus == .connected else { return }
+            let envelope = OpenClawInvocation.resultEnvelope(id: id, nodeId: nodeId, result: result)
+            self.sendNodeFrame(["type": "req", "id": UUID().uuidString, "method": "node.invoke.result", "params": envelope])
         }
-        let envelope = OpenClawInvocation.resultEnvelope(id: id, nodeId: nodeId, result: result)
-        sendNodeFrame(["type": "req", "id": UUID().uuidString, "method": "node.invoke.result", "params": envelope])
     }
 
-    private func executeNodeCommand(_ command: String, params: [String: Any]) -> [String: Any] {
+    private func weatherResult() async -> [String: Any] {
+        let denied = ["error": "Enable Location and Weather in Settings.", "code": "PERMISSION_DENIED"]
+        guard isConsented(.location), allowForecast else { return denied }
+        let forecast = await PlatformSensors.forecast()
+        guard isConsented(.location), allowForecast else { return denied }
+        if forecast.isEmpty { return ["error": "Location or forecast unavailable.", "code": "UNAVAILABLE"] }
+        return ["summary": forecast]
+    }
+
+    private func executeNodeCommand(_ command: String, params: [String: Any], timeoutMs: Int) async -> [String: Any] {
         guard allowRateLimitedRequest() else {
             return ["error": "Rate limit reached, try again shortly", "code": "RATE_LIMITED"]
         }
@@ -1025,6 +1298,15 @@ final class AppViewModel {
         let required = AgentTrustPolicy.requiredConsents(for: command)
         if let denial = AgentTrustPolicy.consentDenial(requiring: required, isConsented: isConsented) {
             return ["error": denial, "code": "PERMISSION_DENIED"]
+        }
+        if let kind = DeviceAction.Kind(rawValue: command), DeviceAction.Kind.android.contains(kind) {
+            do {
+                let message = try await openAction(DeviceAction(kind: kind, parameters: params), timeoutMs: timeoutMs)
+                return ["ok": true, "message": message]
+            } catch let failure as ActionFailure {
+                recordAudit(failure.code + " " + command)
+                return failure.result
+            } catch { return ActionFailure.unavailable.result }
         }
         switch command {
         case "battery.get":
@@ -1044,6 +1326,10 @@ final class AppViewModel {
         case "sleep.get":
             guard let summary = PlatformSensors.sleepSummary() else { return ["error": "no sleep data"] }
             return ["summary": summary]
+        case "workout.get":
+            guard let summary = PlatformSensors.workoutSummary() else { return ["error": "no workout data"] }
+            return ["summary": summary]
+        case "weather.get": return await weatherResult()
         case "calendar.get":
             return ["summary": PlatformSensors.calendarSummary() ?? "no events"]
         case "device.info":
@@ -1228,9 +1514,63 @@ final class AppViewModel {
         }
     }
 
-    func startVoice() {
-        guard voiceState == .idle || voiceState == .error else { return }
+    private(set) var conversationAgentID: String?
+    private(set) var inputMode: ConversationInput = .handsFree
+    private var releaseTimeout: DispatchWorkItem?
+    var callActive: Bool { voiceState == .live || voiceState == .connecting }
+
+    func beginConversation(agentID: String, holding: Bool) {
+        if callActive {
+            guard conversationAgentID == agentID, inputMode == .released else { return }
+            setInput(holding ? .held : .handsFree)
+        } else {
+            startVoice(agentID: agentID, holding: holding)
+        }
+    }
+
+    func releaseHold() {
+        guard inputMode == .held else { return }
+        if voiceState == .connecting { stopVoice() }
+        else if voiceState == .live { setInput(.released) }
+    }
+
+    func toggleMute() {
+        guard !inputMode.pushToTalk else { return }
+        setInput(inputMode == .muted ? .handsFree : .muted)
+    }
+
+    private func setInput(_ mode: ConversationInput) {
+        guard voiceState == .live, inputMode != mode else { return }
+        releaseTimeout?.cancel()
+        releaseTimeout = nil
+        inputMode = mode
+        lastVoiceActivityAt = Date()
+        let error = PlatformAudio.setCapture(mode.captures)
+        guard error.isEmpty else { failVoice(error); return }
+        if !mode.captures {
+            if let voiceRelay { voiceRelay.finishInputTurn() }
+            else { customVoiceWS?.sendData(ConversationInput.silence(sampleRate: 16000)) }
+            if mode == .released && voiceState == .live { expireReleasedCall() }
+        }
+    }
+
+    private func expireReleasedCall() {
+        let timeout = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self, self.voiceState == .live, self.inputMode == .released else { return }
+                if self.isAgentSpeaking { self.expireReleasedCall() } else { self.stopVoice() }
+            }
+        }
+        releaseTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120, execute: timeout)
+    }
+
+    func startVoice(agentID: String? = nil, holding: Bool = false) {
+        guard !callActive, recordingChat == nil else { return }
+        PlatformTelegram.stopPlaying()
         stopVoice()
+        conversationAgentID = agentID
+        inputMode = holding ? .held : .handsFree
         voiceLastError = nil
         voiceNotice = nil
         userTranscript = ""
@@ -1246,6 +1586,15 @@ final class AppViewModel {
     }
 
     func stopVoice() {
+        conversationAgentID = nil
+        endVoice()
+        voiceState = .idle
+    }
+
+    private func endVoice() {
+        inputMode = .handsFree
+        releaseTimeout?.cancel()
+        releaseTimeout = nil
         voiceTimeoutWork?.cancel(); voiceTimeoutWork = nil
         PlatformAudio.stop()
         voiceRelay?.close(); voiceRelay = nil
@@ -1254,19 +1603,11 @@ final class AppViewModel {
         playedAudio = 0
         playbackMarks.removeAll()
         isAgentSpeaking = false
-        voiceState = .idle
     }
 
     private func failVoice(_ message: String) {
         voiceLastError = message
-        voiceTimeoutWork?.cancel(); voiceTimeoutWork = nil
-        PlatformAudio.stop()
-        voiceRelay?.close(); voiceRelay = nil
-        customVoiceWS?.close(); customVoiceWS = nil
-        scheduledAudio = 0
-        playedAudio = 0
-        playbackMarks.removeAll()
-        isAgentSpeaking = false
+        endVoice()
         voiceState = .error
     }
 
@@ -1282,8 +1623,9 @@ final class AppViewModel {
         let gwId = voiceGatewayIdentity
         let transport = PlatformWebSocket()
         let selectedModel = talkModel
-        let relay = OpenClawTalkRelay(agentId: defaultAgentId, model: selectedModel.modelID,
-                                      provider: selectedModel.provider, client: transport) { [weak self] nonce in
+        let relay = OpenClawTalkRelay(agentId: conversationAgentID ?? defaultAgentId, model: selectedModel.modelID,
+                                      provider: selectedModel.provider, inConversation: conversationAgentID != nil,
+                                      client: transport) { [weak self] nonce in
             guard let self, let cred else { return nil }
             return self.operatorParameters(nonce: nonce, auth: cred, scopes: selectedModel.scopes)
         }
@@ -1297,8 +1639,11 @@ final class AppViewModel {
                 let err = PlatformAudio.start(
                     inputRate: Int(contract.inputRate),
                     outputRate: Int(contract.outputRate),
-                    onCaptured: { [weak self] b64, rms in
-                        Task { @MainActor in self?.handleCapturedAudio(base64: b64, rms: rms, isTalk: true) }
+                    onCaptured: { [weak self, weak relay] b64, rms in
+                        Task { @MainActor in
+                            guard let self, let relay, self.voiceRelay === relay else { return }
+                            self.handleCapturedAudio(base64: b64, rms: rms, isTalk: true)
+                        }
                     },
                     onPlaybackDone: { [weak self] seq in
                         Task { @MainActor in self?.handlePlaybackDone(sequence: seq) }
@@ -1392,7 +1737,8 @@ final class AppViewModel {
         var items = comps.queryItems ?? []
         if !customVoiceToken.isEmpty { items.append(URLQueryItem(name: "token", value: customVoiceToken)) }
         items.append(URLQueryItem(name: "device", value: "android"))
-        if !defaultAgentId.isEmpty { items.append(URLQueryItem(name: "agent", value: defaultAgentId)) }
+        let targetID = conversationAgentID ?? defaultAgentId
+        if !targetID.isEmpty { items.append(URLQueryItem(name: "agent", value: targetID)) }
         comps.queryItems = items
         guard let url = comps.url else { failVoice("Invalid custom voice URL."); return }
 
@@ -1405,8 +1751,11 @@ final class AppViewModel {
                 let err = PlatformAudio.start(
                     inputRate: 16000,
                     outputRate: 24000,
-                    onCaptured: { [weak self] b64, rms in
-                        Task { @MainActor in self?.handleCapturedAudio(base64: b64, rms: rms, isTalk: false) }
+                    onCaptured: { [weak self, weak client] b64, rms in
+                        Task { @MainActor in
+                            guard let self, let client, self.customVoiceWS === client else { return }
+                            self.handleCapturedAudio(base64: b64, rms: rms, isTalk: false)
+                        }
                     },
                     onPlaybackDone: { [weak self] seq in
                         Task { @MainActor in self?.handlePlaybackDone(sequence: seq) }
@@ -1450,7 +1799,7 @@ final class AppViewModel {
     }
 
     private func handleCapturedAudio(base64: String, rms: Double, isTalk: Bool) {
-        guard voiceState == .live else { return }
+        guard voiceState == .live, inputMode.captures else { return }
         if autoStopOnSilence {
             if rms > 0.02 {
                 lastVoiceActivityAt = Date()

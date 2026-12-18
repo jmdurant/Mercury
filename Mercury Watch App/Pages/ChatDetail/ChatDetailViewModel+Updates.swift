@@ -41,6 +41,7 @@ extension ChatDetailViewModel {
         let messageIds = update.messageIds
         
         guard chatId == self.chatId else { return }
+        if update.isPermanent { deletedMessageIDs.formUnion(messageIds) }
         
         withAnimation {
             self.messages.removeAll(where: { messageIds.contains($0.id) })

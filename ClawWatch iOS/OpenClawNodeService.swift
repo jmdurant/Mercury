@@ -21,7 +21,13 @@ final class OpenClawNodeService: NSObject {
     static let shared = OpenClawNodeService()
 
     enum Status: String { case idle, connecting, pending, connected, error }
-    var status: Status = .idle
+    var status: Status = .idle {
+        didSet {
+            if oldValue == .connected && status != .connected {
+                Task { @MainActor in DeviceActionReview.shared.cancelGatewayRequest() }
+            }
+        }
+    }
     var lastEvent: String = ""
 
     /// An agent advertised by the gateway (agents.list). `id` is the value the
@@ -187,6 +193,8 @@ final class OpenClawNodeService: NSObject {
         return token.isEmpty ? nil : (token, "token")
     }
 
+    var controlURL: URL? { ChatPrivacy.dashboard(activeURL) }
+
     func openChat(agentID: String) {
         guard status == .connected, let target = activeURL else {
             chat.fail("Connect to your gateway to open chat.")
@@ -309,13 +317,18 @@ final class OpenClawNodeService: NSObject {
     #endif
     private let operatorClientId = "openclaw-ios"   // official iOS client id
     private let protocolVersion = 4
+    #if os(iOS)
+    private static let actionKinds = DeviceAction.Kind.iPhone
+    #else
+    private static let actionKinds = DeviceAction.Kind.common
+    #endif
     private let commands = [
         "health.snapshot", "location.get", "battery.get", "device.info",
         "heart.get", "steps.get", "sleep.get", "workout.get",
         "calendar.get", "weather.get", "system.notify",
         // relayed to the watch over WatchConnectivity (watch-exclusive sensors)
         "watch.heart", "watch.temp", "watch.o2", "watch.rings", "watch.health",
-    ]
+    ] + OpenClawNodeService.actionKinds.map(\.rawValue)
 
     private var ws: WSClient?
 
@@ -914,7 +927,8 @@ final class OpenClawNodeService: NSObject {
     func agent(forChatTitle title: String) -> OCAgent? {
         let t = OpenClawVoiceRouting.normalizeName(title)
         guard !t.isEmpty else { return nil }
-        return agents.first { OpenClawVoiceRouting.normalizeName($0.name) == t }
+        let matches = agents.filter { OpenClawVoiceRouting.normalizeName($0.name) == t }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     private func handleAgentsList(_ obj: [String: Any]) {
@@ -1009,7 +1023,7 @@ final class OpenClawNodeService: NSObject {
             if invalidParams {
                 result = ["error": "paramsJSON must contain a JSON object", "code": "INVALID_PARAMS"]
             } else {
-                result = await runCommand(command, params: invokeParams)
+                result = await runCommand(command, params: invokeParams, timeoutMs: payload["timeoutMs"] as? Int ?? 25000)
             }
             guard self.connectionGeneration == generation, self.status == .connected else { return }
             let params = Self.invocationResult(id: id, nodeId: nodeId, result: result)
@@ -1022,7 +1036,7 @@ final class OpenClawNodeService: NSObject {
         OpenClawInvocation.resultEnvelope(id: id, nodeId: nodeId, result: result)
     }
 
-    private func runCommand(_ command: String, params: [String: Any]) async -> [String: Any] {
+    @MainActor private func runCommand(_ command: String, params: [String: Any], timeoutMs: Int) async -> [String: Any] {
         // Consent gate: node commands honour the same per-category consent as
         // the Telegram #-command channel.
         guard AutoResponderStore.allowRequest() else {
@@ -1034,6 +1048,23 @@ final class OpenClawNodeService: NSObject {
         }
         if let denial = AutoResponderStore.consentDenial(for: command) {
             return ["error": denial, "code": "PERMISSION_DENIED"]
+        }
+        if let kind = DeviceAction.Kind(rawValue: command), Self.actionKinds.contains(kind) {
+            let generation = connectionGeneration
+            do {
+                let action = try DeviceAction(kind: kind, parameters: params)
+                let review = DeviceActionReview.shared
+                let mode = try await review.request(action, timeoutMs: timeoutMs)
+                let message = try await SystemActionService.perform(action) {
+                    self.connectionGeneration == generation && self.status == .connected
+                        && review.canPerform(action, under: mode) && AutoResponderStore.consentDenial(for: command) == nil
+                }
+                AutoResponderStore.audit(command: (mode == .automatic ? "automatic " : "approved ") + command, chatId: 0)
+                return ["ok": true, "message": message]
+            } catch let failure as ActionFailure {
+                AutoResponderStore.audit(command: failure.code + " " + command, chatId: 0)
+                return failure.result
+            } catch { return ActionFailure.unavailable.result }
         }
         switch command {
         case "battery.get":
