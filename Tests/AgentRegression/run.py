@@ -64,6 +64,12 @@ final class ResponderHarness {
     watch = """import Foundation
 final class WatchBridge {
     static let shared = WatchBridge()
+    var pairingRequests: [(url: String, token: String)] = []
+    var pairingReachable = true
+    func sendPairingToWatch(url: String, bootstrapToken: String) -> Bool {
+        pairingRequests.append((url, bootstrapToken))
+        return pairingReachable
+    }
     func fetchFromWatch(_ command: String) async -> [String: Any] { await Self.runWatchCommand(command) }
 """ + watch_method + "\n}\n"
 

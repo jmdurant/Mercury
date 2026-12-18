@@ -9,6 +9,7 @@ struct AgentRegression {
         defer { UserDefaults.standard.removePersistentDomain(forName: ProcessInfo.processInfo.processName) }
         await testConsent()
         testGatewayReplacement()
+        testCombinedWatchSetup()
         testGatewayHandoff()
         await testNode()
         testVoice()
@@ -134,6 +135,33 @@ struct AgentRegression {
         node.gatewayURL = "wss://other.test"
         check(node.token.isEmpty && node.bootstrapToken.isEmpty, "Prior secrets must not follow a changed route")
         print("PASS: standalone setup, pairing replacement, cold launch and resume")
+    }
+
+    @MainActor static func testCombinedWatchSetup() {
+        let node = OpenClawNodeService()
+        let bridge = WatchBridge.shared
+        node.resetSetup()
+        bridge.pairingRequests = []
+        defer {
+            node.resetSetup()
+            bridge.pairingRequests = []
+            bridge.pairingReachable = true
+        }
+        let combined = Data(#"{"url":"wss://combined.test","bootstrapToken":"phone-token","watchBootstrapToken":"watch-token"}"#.utf8).base64EncodedString()
+        check(node.applySetupCode(combined), "Combined setup should pair the phone")
+        check(node.bootstrapToken == "phone-token", "Phone must retain its own token")
+        check(bridge.pairingRequests.count == 1 &&
+              bridge.pairingRequests[0].url == "wss://combined.test" &&
+              bridge.pairingRequests[0].token == "watch-token", "Forward only the dedicated Watch token")
+        let phoneOnly = Data(#"{"url":"wss://phone.test","bootstrapToken":"phone-only"}"#.utf8).base64EncodedString()
+        check(node.applySetupCode(phoneOnly), "Phone-only setup remains supported")
+        check(bridge.pairingRequests.count == 1, "Phone-only setup must not forward its token")
+        check(!node.applySetupCode("invalid") && bridge.pairingRequests.count == 1,
+              "Invalid setup must not reach the Watch")
+        bridge.pairingReachable = false
+        check(node.applySetupCode(combined) && node.bootstrapToken == "phone-token",
+              "An unreachable Watch must not fail phone pairing")
+        print("PASS: combined setup sends the Watch its own token and preserves phone-only pairing")
     }
 
     @MainActor static func testGatewayHandoff() {
