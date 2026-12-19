@@ -277,12 +277,15 @@ struct AgentVoiceControls: View {
                 Text("Another voice session is active.").font(.caption)
                 Button("End other session") { voice.stop() }.tint(.red)
             } else {
-                if !compact { Spacer(minLength: 0) }
+                // The mic and its labels hold a fixed place at the top; only what's below them
+                // changes size, so the button never moves between states.
                 microphone
                 Text(headline).font(compact ? .headline : .title2.bold())
+                    .lineLimit(1).minimumScaleFactor(0.75)
                 if !compact || recording || live {
                     Text(hint).font(compact ? .caption2 : .subheadline)
                         .foregroundStyle(.secondary)
+                        .lineLimit(2, reservesSpace: !compact)
                 }
                 if mine, let error = voice.lastError {
                     Text(error).font(.caption).foregroundStyle(.red)
@@ -315,7 +318,7 @@ struct AgentVoiceControls: View {
             if let openChat { Button("Chat", action: openChat) }
         }
         .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onChange(of: touching) { _, down in
             // Cancelled gestures do not call onEnded. Never leave an open mic.
             guard !down, pressedAt != nil else { return }
@@ -368,22 +371,22 @@ struct AgentVoiceControls: View {
         .padding(compact ? 10 : 32)
         .contentShape(Circle())
         #if os(iOS)
-        .gesture(MicPressRecognizer(changed: { translation in
+        .gesture(MicPressRecognizer(changed: { translation, touchedAt in
             pressTouching = true
-            startPress()
+            startPress(at: touchedAt)
             cancelling = movedAway(translation)
-        }, ended: { translation, cancelled in
-            if !cancelled { finishPress(cancel: movedAway(translation)) }
+        }, ended: { translation, cancelled, liftedAt in
+            if !cancelled { finishPress(cancel: movedAway(translation), at: liftedAt) }
             pressTouching = false
         }))
         #else
         .gesture(DragGesture(minimumDistance: 0)
             .updating($dragTouching) { _, down, _ in down = true }
             .onChanged { value in
-                startPress()
+                startPress(at: value.time)
                 cancelling = movedAway(value.translation)
             }
-            .onEnded { value in finishPress(cancel: movedAway(value.translation)) })
+            .onEnded { value in finishPress(cancel: movedAway(value.translation), at: value.time) })
         #endif
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
@@ -424,13 +427,15 @@ struct AgentVoiceControls: View {
         hypot(delta.width, delta.height) > (compact ? 44 : 88)
     }
 
-    private func startPress() {
+    /// Times come from the touch events, not handler time: the first press starts audio on the
+    /// main thread, which delays the release handler and used to turn a tap into a hold.
+    private func startPress(at time: Date = Date()) {
         guard pressedAt == nil, !sending, phase == .active else { return }
-        pressedAt = Date()
+        pressedAt = time
         if !live && !recording { voice.beginConversation(agentID: agentID, holding: true) }
     }
 
-    private func finishPress(cancel: Bool) {
+    private func finishPress(cancel: Bool, at time: Date = Date()) {
         guard let start = pressedAt else { return }
         pressedAt = nil
         cancelling = false
@@ -439,7 +444,7 @@ struct AgentVoiceControls: View {
             if !cancel { voice.toggleMute() }
         } else if recording {
             if cancel { voice.stop() }
-            else if voice.turn.latched || voice.turn.lift(after: Date().timeIntervalSince(start)) == .send {
+            else if voice.turn.latched || voice.turn.lift(after: time.timeIntervalSince(start)) == .send {
                 voice.releaseHold()
             }
         }
@@ -456,31 +461,57 @@ struct AgentVoiceControls: View {
 /// A press seen by UIKit on touch-down. Scroll views hold SwiftUI gestures back
 /// briefly to detect a scroll, which made the microphone feel slow.
 private struct MicPressRecognizer: UIGestureRecognizerRepresentable {
-    var changed: (CGSize) -> Void
-    var ended: (_ translation: CGSize, _ cancelled: Bool) -> Void
+    var changed: (_ translation: CGSize, _ touchedAt: Date) -> Void
+    var ended: (_ translation: CGSize, _ cancelled: Bool, _ liftedAt: Date) -> Void
 
     final class Coordinator { var start: CGPoint = .zero }
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
 
-    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
-        let press = UILongPressGestureRecognizer()
+    func makeUIGestureRecognizer(context: Context) -> TimedPressRecognizer {
+        let press = TimedPressRecognizer()
         press.minimumPressDuration = 0
         press.allowableMovement = .greatestFiniteMagnitude
         return press
     }
 
-    func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+    func handleUIGestureRecognizerAction(_ recognizer: TimedPressRecognizer, context: Context) {
         let location = context.converter.localLocation
         if recognizer.state == .began { context.coordinator.start = location }
         let start = context.coordinator.start
         let translation = CGSize(width: location.x - start.x, height: location.y - start.y)
         switch recognizer.state {
-        case .began, .changed: changed(translation)
-        case .ended: ended(translation, false)
-        case .cancelled, .failed: ended(translation, true)
+        case .began, .changed: changed(translation, recognizer.touchedAt)
+        case .ended: ended(translation, false, recognizer.liftedAt)
+        case .cancelled, .failed: ended(translation, true, recognizer.liftedAt)
         default: break
         }
+    }
+}
+
+/// Keeps when the finger actually touched and lifted, which a busy main thread can't skew.
+private final class TimedPressRecognizer: UILongPressGestureRecognizer {
+    private(set) var touchedAt = Date()
+    private(set) var liftedAt = Date()
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        touchedAt = Self.date(of: touches.first?.timestamp ?? event.timestamp)
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        liftedAt = Self.date(of: touches.first?.timestamp ?? event.timestamp)
+        super.touchesEnded(touches, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        liftedAt = Date()
+        super.touchesCancelled(touches, with: event)
+    }
+
+    /// Touch timestamps count seconds since boot.
+    private static func date(of timestamp: TimeInterval) -> Date {
+        Date(timeIntervalSinceNow: timestamp - ProcessInfo.processInfo.systemUptime)
     }
 }
 #endif

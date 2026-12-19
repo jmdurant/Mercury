@@ -460,12 +460,15 @@ struct AgentVoiceControls: View {
                 Text("Another voice session is active.").font(.caption)
                 Button("End other session") { voice.stopVoice() }.tint(.red)
             } else {
-                if !compact { Spacer(minLength: 0) }
+                // The mic and its labels hold a fixed place at the top; only what's below them
+                // changes size, so the button never moves between states.
                 microphone
-                Text(headline).font(compact ? .headline : .title2.bold())
-                if !compact || recording {
-                    Text(hint).font(compact ? .caption2 : .subheadline)
-                        .foregroundStyle(.secondary)
+                Text(headline).font(compact ? .headline : .title2.bold()).lineLimit(1)
+                if compact {
+                    if recording { Text(hint).font(.caption2).foregroundStyle(.secondary) }
+                } else {
+                    Text(hint).font(.subheadline).foregroundStyle(.secondary)
+                        .lineLimit(2).frame(height: 44, alignment: .top)
                 }
                 if compact { actions }
                 if mine, let error = voice.voiceLastError {
@@ -497,7 +500,7 @@ struct AgentVoiceControls: View {
             }
         }
         .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(compact ? 0 : 16)
         .onDisappear {
             pressedAt = nil
@@ -527,10 +530,10 @@ struct AgentVoiceControls: View {
         .accessibilityLabel(Text(headline))
         .simultaneousGesture(DragGesture(minimumDistance: 0)
             .onChanged { value in
-                startPress()
+                startPress(at: value.time)
                 cancelling = movedAway(value.translation)
             }
-            .onEnded { value in finishPress(cancel: movedAway(value.translation)) })
+            .onEnded { value in finishPress(cancel: movedAway(value.translation), at: value.time) })
     }
 
     @ViewBuilder private var actions: some View {
@@ -555,13 +558,15 @@ struct AgentVoiceControls: View {
         max(abs(delta.width), abs(delta.height)) > (compact ? 44 : 88)
     }
 
-    private func startPress() {
+    /// Times come from the touch events, not handler time: the first press starts audio,
+    /// which delays the release handler and used to turn a tap into a hold.
+    private func startPress(at time: Date = Date()) {
         guard pressedAt == nil, !sending else { return }
-        pressedAt = Date()
+        pressedAt = time
         if !live && !recording { voice.beginConversation(agentID: agentID, holding: true) }
     }
 
-    private func finishPress(cancel: Bool) {
+    private func finishPress(cancel: Bool, at time: Date = Date()) {
         guard let start = pressedAt else { return }
         pressedAt = nil
         cancelling = false
@@ -570,7 +575,7 @@ struct AgentVoiceControls: View {
             if !cancel { voice.toggleMute() }
         } else if recording {
             if cancel { voice.stopVoice() }
-            else if voice.turn.latched || voice.turn.lift(after: Date().timeIntervalSince(start)) == .send {
+            else if voice.turn.latched || voice.turn.lift(after: time.timeIntervalSince(start)) == .send {
                 voice.releaseHold()
             }
         }

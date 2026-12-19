@@ -46,7 +46,7 @@ struct LiveVoiceView: View {
                         ScrollView {
                             AgentVoiceControls(agentID: agentId)
                                 .id(agentId)
-                                .frame(minHeight: area.size.height)
+                                .frame(minHeight: area.size.height, alignment: .top)
                         }
                         .scrollBounceBehavior(.basedOnSize)
                     }
