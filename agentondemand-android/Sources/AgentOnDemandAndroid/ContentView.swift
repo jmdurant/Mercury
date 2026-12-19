@@ -530,7 +530,7 @@ struct AgentVoiceControls: View {
                     .buttonStyle(.borderedProminent).tint(.teal)
             }
             .disabled(sending || pressedAt != nil)
-            if active { Button("End session") { voice.stopVoice() }.font(.caption) }
+            if active { Button("End session") { voice.stopVoice() }.buttonStyle(.borderedProminent).tint(.red) }
         }
     }
 
