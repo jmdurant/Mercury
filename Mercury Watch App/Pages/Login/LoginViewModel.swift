@@ -47,6 +47,12 @@ class LoginViewModel: TDLibViewModel {
     /// stall says where it is (starting, waiting for network, connecting).
     var telegramStatus = "Starting Telegram…"
     private var startupObserver: NSObjectProtocol?
+    /// SwiftUI can build LoginPage, and with it a LoginViewModel, more than
+    /// once while the sheet is up. Each one sees WaitPhoneNumber and asked
+    /// for a QR, and Telegram refuses the second with "Another authorization
+    /// query has started". One request at a time; every model gets the link
+    /// from the shared WaitOtherDeviceConfirmation update.
+    private static var qrRequestInFlight = false
     private var qrWatchdog: Task<Void, Never>? = nil
 
     override init() {
@@ -223,13 +229,25 @@ class LoginViewModel: TDLibViewModel {
             telegramStatus = "Requesting QR code…"
         }
         armQRWatchdog()
+        if case .authorizationStateWaitOtherDeviceConfirmation(let info) = TDLibManager.shared.authorizationState {
+            qrWatchdog?.cancel()
+            qrCodeLink = info.link
+            state = .qrCodeLogin
+            return
+        }
+        guard !Self.qrRequestInFlight else { return }
+        Self.qrRequestInFlight = true
         Task {
+            defer { Task { @MainActor in Self.qrRequestInFlight = false } }
             do {
                 let result = try await TDLibManager.shared.client?.requestQrCodeAuthentication(otherUserIds: [])
                 self.logger.log(result)
                 
             } catch {
                 let message = (error as? TDLibKit.Error)?.message ?? String(describing: error)
+                // Another model's request is already running: its link reaches
+                // this model too, so keep waiting instead of failing.
+                if message.localizedCaseInsensitiveContains("another authorization query") { return }
                 await MainActor.run {
                     self.qrWatchdog?.cancel()
                     self.isLoading = false
