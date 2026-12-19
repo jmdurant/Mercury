@@ -126,18 +126,14 @@ struct WearAgent: View {
     let title: String
     @State var model = AppViewModel.shared
     @State var typing = false
+    @State var reading = false
     @State var draft = ""
 
     private var mine: Bool { model.conversationAgentID == agentID }
 
     var body: some View {
-        WearColumn {
-            Text(title).font(.headline)
-            if typing { chat } else { AgentVoiceControls(agentID: agentID) }
-            Button(typing ? "Voice" : "Chat") { typing.toggle() }
-            Button(model.inbox.isPinned(agentID, gateway: model.voiceGatewayIdentity) ? "Unpin" : "Pin") {
-                model.toggleAgentPin(agentID)
-            }
+        Group {
+            if reading && !model.assistantTranscript.isEmpty { reply } else { controls }
         }
         .onAppear { model.openChat(agentID: agentID) }
         .onDisappear {
@@ -149,6 +145,31 @@ struct WearAgent: View {
         }
         .onChange(of: model.chatState.failedDraft) { _, text in
             if let text, draft.isEmpty { draft = text }
+        }
+    }
+
+    /// The full reply, following along as it plays; the column view only has room for a peek.
+    private var reply: some View {
+        VStack(spacing: 4) {
+            TalkTranscriptPanel(text: model.assistantTranscript, spokenCharacters: model.spokenCharacters)
+            Button("Back") { reading = false }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 20)
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private var controls: some View {
+        WearColumn {
+            Text(title).font(.headline)
+            if typing { chat } else { AgentVoiceControls(agentID: agentID, showTranscript: { reading = true }) }
+            Button(typing ? "Voice" : "Chat") {
+                if !typing && mine { model.stopVoice() }
+                typing.toggle()
+            }
+            Button(model.inbox.isPinned(agentID, gateway: model.voiceGatewayIdentity) ? "Unpin" : "Pin") {
+                model.toggleAgentPin(agentID)
+            }
         }
     }
 

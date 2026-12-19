@@ -196,6 +196,9 @@ struct GatewayStatus: View {
 struct AgentVoiceControls: View {
     let agentID: String
     var openChat: (() -> Void)? = nil
+    /// When set, the reply shows as a one-line peek that opens a full transcript elsewhere.
+    /// Showing it hides these controls, so the host then ends the session when it leaves.
+    var showTranscript: (() -> Void)? = nil
     private let voice = LiveVoiceService.shared
     @Environment(\.scenePhase) private var phase
     @GestureState private var touching = false
@@ -287,7 +290,18 @@ struct AgentVoiceControls: View {
                         Text(voice.userTranscript).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                     if !voice.assistantTranscript.isEmpty {
-                        Text(voice.assistantTranscript).font(compact ? .caption : .body).lineLimit(compact ? 3 : 5)
+                        if let showTranscript {
+                            Button(action: showTranscript) {
+                                Label(TalkTranscriptPanel.currentSentence(voice.assistantTranscript,
+                                                                          spokenCharacters: voice.spokenCharacters),
+                                      systemImage: "text.quote")
+                                    .font(.caption).lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            TalkTranscriptPanel(text: voice.assistantTranscript, spokenCharacters: voice.spokenCharacters,
+                                                maxHeight: compact ? 90 : 240, font: compact ? .caption : .body)
+                        }
                     }
                 }
                 if !compact { Spacer(minLength: 0) }
@@ -328,7 +342,7 @@ struct AgentVoiceControls: View {
         .onDisappear {
             pressedAt = nil
             cancelling = false
-            if mine { voice.stop() }
+            if mine && showTranscript == nil { voice.stop() }
         }
     }
 
@@ -418,6 +432,50 @@ struct AgentVoiceControls: View {
         pressedAt = nil
         cancelling = false
         if recording { voice.stop() }
+    }
+}
+
+/// The agent's spoken reply, one sentence per line, highlighted and kept
+/// centered as it plays, like synced lyrics.
+struct TalkTranscriptPanel: View {
+    let text: String
+    let spokenCharacters: Int?
+    /// Caps the panel's height; it shrinks to fit shorter replies. Infinity fills the space.
+    var maxHeight: CGFloat = .infinity
+    var font: Font = .body
+    @State private var contentHeight: CGFloat = 0
+
+    static func currentSentence(_ text: String, spokenCharacters: Int?) -> String {
+        let sentences = SpokenTranscript.sentences(text)
+        let index = spokenCharacters.flatMap { SpokenTranscript.activeIndex(in: sentences, spokenCharacters: $0) }
+            ?? sentences.count - 1
+        return sentences.indices.contains(index) ? sentences[index].text : text
+    }
+
+    var body: some View {
+        let sentences = SpokenTranscript.sentences(text)
+        let active = spokenCharacters.flatMap { SpokenTranscript.activeIndex(in: sentences, spokenCharacters: $0) }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(sentences.indices, id: \.self) { index in
+                        Text(sentences[index].text)
+                            .font(index == active ? font.bold() : font)
+                            .foregroundStyle(index == active ? Color.blue : Color.primary)
+                            .opacity(active == nil || index == active ? 1 : 0.55)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(index)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .frame(height: maxHeight.isFinite ? min(contentHeight, maxHeight) : nil)
+            .onChange(of: active) { _, index in
+                guard let index else { return }
+                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(index, anchor: .center) }
+            }
+        }
     }
 }
 

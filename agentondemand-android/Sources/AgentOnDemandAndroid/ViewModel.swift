@@ -275,6 +275,13 @@ final class AppViewModel {
     var userTranscript: String = ""
     var assistantTranscript: String = ""
     var isAgentSpeaking: Bool = false
+    /// Seconds of audible reply played this turn; paces the Talk transcript.
+    private var spokenSeconds = 0.0
+    private var pendingAudibleSeconds: [Int: Double] = [:]
+    /// How far into `assistantTranscript` playback has reached, in characters, while the agent speaks.
+    var spokenCharacters: Int? {
+        isAgentSpeaking ? Int(spokenSeconds * SpokenTranscript.charactersPerSecond) : nil
+    }
 
     // MARK: - Private Transport & Protocol State
     private let protocolVersion = 4
@@ -1702,6 +1709,12 @@ final class AppViewModel {
         playedAudio = 0
         playbackMarks.removeAll()
         isAgentSpeaking = false
+        resetSpokenProgress()
+    }
+
+    private func resetSpokenProgress() {
+        spokenSeconds = 0
+        pendingAudibleSeconds.removeAll()
     }
 
     private func failVoice(_ message: String) {
@@ -1767,6 +1780,7 @@ final class AppViewModel {
             Task { @MainActor in
                 guard let self, let relay, self.voiceRelay === relay, self.voiceState == .live else { return }
                 self.scheduledAudio += 1
+                self.pendingAudibleSeconds[self.scheduledAudio] = SpokenTranscript.audibleSeconds(pcm16: data, sampleRate: 24000)
                 self.isAgentSpeaking = true
                 self.lastVoiceActivityAt = Date()
                 PlatformAudio.playBase64(data.base64EncodedString(), sequence: self.scheduledAudio)
@@ -1779,6 +1793,7 @@ final class AppViewModel {
                 for mark in self.playbackMarks { relay.acknowledgeMark(mark.name) }
                 self.playbackMarks.removeAll()
                 self.isAgentSpeaking = false
+                self.resetSpokenProgress()
             }
         }
         relay.onMark = { [weak self, weak relay] name in
@@ -1927,6 +1942,9 @@ final class AppViewModel {
 
     private func handlePlaybackDone(sequence: Int) {
         playedAudio = max(playedAudio, sequence)
+        for played in pendingAudibleSeconds.keys.filter({ $0 <= sequence }) {
+            spokenSeconds += pendingAudibleSeconds.removeValue(forKey: played) ?? 0
+        }
         if playedAudio >= scheduledAudio {
             isAgentSpeaking = false
         }

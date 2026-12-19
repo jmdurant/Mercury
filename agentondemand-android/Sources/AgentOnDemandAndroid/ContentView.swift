@@ -407,6 +407,9 @@ struct GatewayEditor: View {
 
 struct AgentVoiceControls: View {
     let agentID: String
+    /// When set, the reply shows as a one-line peek that opens a full transcript elsewhere.
+    /// Showing it hides these controls, so the host then ends the session when it leaves.
+    var showTranscript: (() -> Void)? = nil
     @State var voice = AppViewModel.shared
     @State var pressedAt: Date?
     @State var cancelling = false
@@ -473,7 +476,18 @@ struct AgentVoiceControls: View {
                         Text(voice.userTranscript).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                     if !voice.assistantTranscript.isEmpty {
-                        Text(voice.assistantTranscript).font(compact ? .caption : .body).lineLimit(compact ? 3 : 5)
+                        if let showTranscript {
+                            Button(action: showTranscript) {
+                                Text(TalkTranscriptPanel.currentSentence(voice.assistantTranscript,
+                                                                         spokenCharacters: voice.spokenCharacters) + " ›")
+                                    .font(.caption).lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            TalkTranscriptPanel(text: voice.assistantTranscript, spokenCharacters: voice.spokenCharacters,
+                                                font: compact ? .caption : .body)
+                                .frame(maxHeight: compact ? 100 : 260)
+                        }
                     }
                 }
                 if !compact {
@@ -488,7 +502,7 @@ struct AgentVoiceControls: View {
         .onDisappear {
             pressedAt = nil
             cancelling = false
-            if mine { voice.stopVoice() }
+            if mine && showTranscript == nil { voice.stopVoice() }
         }
     }
 
@@ -563,6 +577,45 @@ struct AgentVoiceControls: View {
         pressedAt = nil
         cancelling = false
         if recording { voice.stopVoice() }
+    }
+}
+
+/// The agent's spoken reply, one sentence per line, highlighted and kept
+/// centered as it plays, like synced lyrics.
+struct TalkTranscriptPanel: View {
+    let text: String
+    let spokenCharacters: Int?
+    var font: Font = .body
+
+    static func currentSentence(_ text: String, spokenCharacters: Int?) -> String {
+        let sentences = SpokenTranscript.sentences(text)
+        let index = spokenCharacters.flatMap { SpokenTranscript.activeIndex(in: sentences, spokenCharacters: $0) }
+            ?? sentences.count - 1
+        return sentences.indices.contains(index) ? sentences[index].text : text
+    }
+
+    var body: some View {
+        let sentences = SpokenTranscript.sentences(text)
+        let active = spokenCharacters.flatMap { SpokenTranscript.activeIndex(in: sentences, spokenCharacters: $0) }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(sentences.indices, id: \.self) { index in
+                        Text(sentences[index].text)
+                            .font(index == active ? font.bold() : font)
+                            .foregroundStyle(index == active ? Color.blue : Color.primary)
+                            .opacity(active == nil || index == active ? 1 : 0.55)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(index)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+            }
+            .onChange(of: active) { _, index in
+                guard let index else { return }
+                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(index, anchor: .center) }
+            }
+        }
     }
 }
 

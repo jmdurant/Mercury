@@ -98,6 +98,24 @@ final class LiveVoiceService: NSObject {
     var userTranscript: String = ""
     var assistantTranscript: String = ""
     var isSpeaking = false
+    /// Seconds of audible reply played this turn; paces the transcript when no word timings exist.
+    private var spokenSeconds = 0.0
+    private var heardRevision = 0
+    #if canImport(Speech)
+    private let spokenWords = SpokenWordTracker()
+    #endif
+
+    /// How far into `assistantTranscript` playback has reached, in characters, while the agent speaks.
+    var spokenCharacters: Int? {
+        _ = heardRevision
+        guard isSpeaking else { return nil }
+        #if canImport(Speech)
+        if let words = spokenWords.heardWords {
+            return SpokenTranscript.characterOffset(afterWords: words, in: assistantTranscript)
+        }
+        #endif
+        return Int(spokenSeconds * SpokenTranscript.charactersPerSecond)
+    }
     private var preferencesRevision = 0
     var backend: Backend {
         get { _ = preferencesRevision; return Backend(rawValue: syncedString("liveVoiceBackend")) ?? .openClaw }
@@ -527,6 +545,9 @@ final class LiveVoiceService: NSObject {
         state = finalState
         socketTimeout?.cancel(); socketTimeout = nil
         stopCapture()
+        #if canImport(Speech)
+        spokenWords.stop()
+        #endif
         ws?.close(); ws = nil
         relay?.close(); relay = nil
         // PushToTalk owns activation/deactivation of its audio session.
@@ -701,6 +722,10 @@ final class LiveVoiceService: NSObject {
                 self.lastActivityAt = Date()
                 self.state = .live
                 self.callConnected()
+                #if canImport(Speech)
+                self.spokenWords.onUpdate = { [weak self] in self?.heardRevision += 1 }
+                self.spokenWords.start(sourceFormat: self.playbackFormat)
+                #endif
             } catch { self.fail("Voice capture failed: \(error.localizedDescription)") }
         }
         connection.onAudio = { [weak self, weak connection] data in
@@ -909,6 +934,10 @@ final class LiveVoiceService: NSObject {
         // GPT-Live can send continuous silent PCM. Only audible output resets silence.
         let audible = rms(of: buffer) > 0.002
         if audible { lastActivityAt = Date(); queuedAudibleBuffers += 1 }
+        let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
+        #if canImport(Speech)
+        let recognizedThrough = spokenWords.feed(buffer)
+        #endif
         scheduledAudio += 1
         let sequence = scheduledAudio
         let generation = playbackGeneration
@@ -919,7 +948,11 @@ final class LiveVoiceService: NSObject {
                 guard let self, self.playbackGeneration == generation else { return }
                 self.queuedAudioBytes -= data.count
                 self.playedAudio = max(self.playedAudio, sequence)
-                if audible { self.queuedAudibleBuffers -= 1; self.lastActivityAt = Date() }
+                if audible { self.queuedAudibleBuffers -= 1; self.lastActivityAt = Date(); self.spokenSeconds += seconds }
+                #if canImport(Speech)
+                if let recognizedThrough { self.spokenWords.heard(through: recognizedThrough) }
+                #endif
+                self.heardRevision += 1
                 self.isSpeaking = self.queuedAudibleBuffers > 0
                 self.acknowledgePlayedMarks()
             }
@@ -943,6 +976,10 @@ final class LiveVoiceService: NSObject {
         queuedAudibleBuffers = 0
         playbackMarks.removeAll()
         isSpeaking = false
+        spokenSeconds = 0
+        #if canImport(Speech)
+        spokenWords.newTurn()
+        #endif
     }
 
     private func clearPlayback() {
@@ -1165,3 +1202,145 @@ final class TalkConnectTimings {
         return sessions.map { ["started": iso.string(from: $0.started), "steps": $0.steps] }
     }
 }
+
+#if canImport(Speech)
+import Speech
+
+/// Runs the agent's reply audio through on-device speech recognition so Talk
+/// can follow it word by word. Times are seconds of audio fed to the recognizer.
+final class SpokenWordTracker {
+    var onUpdate: (() -> Void)?
+    private var generation = 0
+    private var task: Task<Void, Never>?
+    private var analyzer: SpeechAnalyzer?
+    private var input: AsyncStream<AnalyzerInput>.Continuation?
+    private var converter: AVAudioConverter?
+    private var fedSeconds = 0.0
+    private var turnStart = 0.0
+    private var heardThrough = 0.0
+    private var finalWords: [(start: Double, end: Double)] = []
+    private var volatileWords: [(start: Double, end: Double)] = []
+
+    /// Words heard so far this turn, or nil until the recognizer has produced any for it.
+    var heardWords: Int? {
+        let words = (finalWords + volatileWords).filter { $0.start >= turnStart }
+        guard !words.isEmpty else { return nil }
+        return words.filter { $0.end <= heardThrough }.count
+    }
+
+    func start(sourceFormat: AVAudioFormat) {
+        stop()
+        let current = generation
+        task = Task { [weak self] in
+            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current) else { return }
+            let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [],
+                                                reportingOptions: [.volatileResults, .fastResults],
+                                                attributeOptions: [.audioTimeRange])
+            guard await AssetInventory.status(forModules: [transcriber]) == .installed else {
+                // Fetch the model for a later session; this one follows by elapsed audio.
+                if let request = try? await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                    try? await request.downloadAndInstall()
+                }
+                return
+            }
+            _ = try? await AssetInventory.reserve(locale: locale)
+            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]),
+                  let converter = AVAudioConverter(from: sourceFormat, to: format) else { return }
+            let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
+            let analyzer = SpeechAnalyzer(modules: [transcriber])
+            do { try await analyzer.start(inputSequence: stream) } catch { return }
+            let attached = await MainActor.run { () -> Bool in
+                guard let self, self.generation == current else { return false }
+                self.analyzer = analyzer
+                self.input = continuation
+                self.converter = converter
+                return true
+            }
+            guard attached else {
+                continuation.finish()
+                await analyzer.cancelAndFinishNow()
+                return
+            }
+            do {
+                for try await result in transcriber.results {
+                    let words = Self.words(in: result.text)
+                    let rangeEnd = result.range.end.seconds
+                    let isFinal = result.isFinal
+                    await MainActor.run {
+                        self?.record(words, rangeEnd: rangeEnd, isFinal: isFinal, generation: current)
+                    }
+                }
+            } catch {}
+        }
+    }
+
+    /// Queues a reply buffer for recognition and returns where it ends on the recognizer's timeline.
+    func feed(_ buffer: AVAudioPCMBuffer) -> Double? {
+        guard let input, let converter else { return nil }
+        // The converter may hold back a few frames; they come out with the next buffer.
+        if let converted = convert(buffer, with: converter) { input.yield(AnalyzerInput(buffer: converted)) }
+        fedSeconds += Double(buffer.frameLength) / buffer.format.sampleRate
+        return fedSeconds
+    }
+
+    func heard(through seconds: Double) {
+        heardThrough = max(heardThrough, seconds)
+    }
+
+    /// Cleared or replaced replies were fed but never heard: count only audio fed from here.
+    func newTurn() {
+        turnStart = fedSeconds
+        heardThrough = fedSeconds
+        finalWords.removeAll { $0.end <= turnStart }
+        volatileWords.removeAll { $0.end <= turnStart }
+    }
+
+    func stop() {
+        generation += 1
+        task?.cancel(); task = nil
+        input?.finish(); input = nil
+        if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
+        analyzer = nil
+        converter = nil
+        fedSeconds = 0; turnStart = 0; heardThrough = 0
+        finalWords.removeAll()
+        volatileWords.removeAll()
+    }
+
+    private func record(_ words: [(start: Double, end: Double)], rangeEnd: Double, isFinal: Bool, generation: Int) {
+        guard generation == self.generation else { return }
+        if isFinal {
+            finalWords += words
+            volatileWords.removeAll { $0.start < rangeEnd }
+        } else {
+            volatileWords = words
+        }
+        onUpdate?()
+    }
+
+    private static func words(in text: AttributedString) -> [(start: Double, end: Double)] {
+        var words: [(start: Double, end: Double)] = []
+        for run in text.runs {
+            guard let range = run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self] else { continue }
+            let count = SpokenTranscript.wordCount(String(text[run.range].characters))
+            words += Array(repeating: (start: range.start.seconds, end: range.end.seconds), count: count)
+        }
+        return words
+    }
+
+    private func convert(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter) -> AVAudioPCMBuffer? {
+        let ratio = converter.outputFormat.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 1024
+        guard let out = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity) else { return nil }
+        var error: NSError?
+        var fed = false
+        converter.convert(to: out, error: &error) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        return error == nil && out.frameLength > 0 ? out : nil
+    }
+}
+#endif

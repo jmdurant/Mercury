@@ -31,7 +31,27 @@ struct WatchAgentConversation: View {
         return agents.first { $0.id == id }?.name ?? id
     }
 
+    @State private var page = 0
+    private var hasTranscript: Bool { !voice.assistantTranscript.isEmpty }
+
     var body: some View {
+        // Swipe left for the reply: the crown scrolls it, and it follows along as it plays.
+        TabView(selection: $page) {
+            controls.tag(0)
+            if hasTranscript {
+                TalkTranscriptPanel(text: voice.assistantTranscript, spokenCharacters: voice.spokenCharacters)
+                    .padding(.horizontal, 4)
+                    .tag(1)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: hasTranscript ? .always : .never))
+        .onChange(of: hasTranscript) { _, has in if !has { page = 0 } }
+        .onDisappear { if voice.conversationAgentID == selectedAgent { voice.stop() } }
+        .navigationTitle(agentName.isEmpty ? "Talk" : agentName)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var controls: some View {
         List {
             Section {
                 if active && voice.conversationAgentID == nil {
@@ -39,7 +59,7 @@ struct WatchAgentConversation: View {
                 } else if selectedAgent.isEmpty && (chatId != nil || voice.backend == .custom) {
                     Text("Choose an agent below.").font(.caption)
                 } else {
-                    AgentVoiceControls(agentID: selectedAgent)
+                    AgentVoiceControls(agentID: selectedAgent, showTranscript: { withAnimation { page = 1 } })
                         .id(selectedAgent)
                         .listRowBackground(Color.clear)
                 }
@@ -68,7 +88,5 @@ struct WatchAgentConversation: View {
                 }
             }
         }
-        .navigationTitle(agentName.isEmpty ? "Talk" : agentName)
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
