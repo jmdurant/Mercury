@@ -201,7 +201,9 @@ struct AgentVoiceControls: View {
     var showTranscript: (() -> Void)? = nil
     private let voice = LiveVoiceService.shared
     @Environment(\.scenePhase) private var phase
-    @GestureState private var touching = false
+    @GestureState private var dragTouching = false
+    @State private var pressTouching = false
+    private var touching: Bool { dragTouching || pressTouching }
     @State private var pressedAt: Date?
     @State private var cancelling = false
 
@@ -358,16 +360,31 @@ struct AgentVoiceControls: View {
                 .foregroundStyle(.white)
         }
         .frame(width: diameter, height: diameter)
+        // Respond on touch-down, before the voice session has caught up.
+        .scaleEffect(touching ? 0.92 : 1)
+        .brightness(touching ? 0.08 : 0)
+        .animation(.easeOut(duration: 0.08), value: touching)
         .animation(.easeOut(duration: 0.12), value: level)
         .padding(compact ? 10 : 32)
         .contentShape(Circle())
+        #if os(iOS)
+        .gesture(MicPressRecognizer(changed: { translation in
+            pressTouching = true
+            startPress()
+            cancelling = movedAway(translation)
+        }, ended: { translation, cancelled in
+            if !cancelled { finishPress(cancel: movedAway(translation)) }
+            pressTouching = false
+        }))
+        #else
         .gesture(DragGesture(minimumDistance: 0)
-            .updating($touching) { _, down, _ in down = true }
+            .updating($dragTouching) { _, down, _ in down = true }
             .onChanged { value in
                 startPress()
                 cancelling = movedAway(value.translation)
             }
             .onEnded { value in finishPress(cancel: movedAway(value.translation)) })
+        #endif
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(headline)
@@ -434,6 +451,39 @@ struct AgentVoiceControls: View {
         if recording { voice.stop() }
     }
 }
+
+#if os(iOS)
+/// A press seen by UIKit on touch-down. Scroll views hold SwiftUI gestures back
+/// briefly to detect a scroll, which made the microphone feel slow.
+private struct MicPressRecognizer: UIGestureRecognizerRepresentable {
+    var changed: (CGSize) -> Void
+    var ended: (_ translation: CGSize, _ cancelled: Bool) -> Void
+
+    final class Coordinator { var start: CGPoint = .zero }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let press = UILongPressGestureRecognizer()
+        press.minimumPressDuration = 0
+        press.allowableMovement = .greatestFiniteMagnitude
+        return press
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        let location = context.converter.localLocation
+        if recognizer.state == .began { context.coordinator.start = location }
+        let start = context.coordinator.start
+        let translation = CGSize(width: location.x - start.x, height: location.y - start.y)
+        switch recognizer.state {
+        case .began, .changed: changed(translation)
+        case .ended: ended(translation, false)
+        case .cancelled, .failed: ended(translation, true)
+        default: break
+        }
+    }
+}
+#endif
 
 /// The agent's spoken reply, one sentence per line, highlighted and kept
 /// centered as it plays, like synced lyrics.

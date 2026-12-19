@@ -520,6 +520,9 @@ struct AgentVoiceControls: View {
             }
         }
         .frame(width: diameter, height: diameter)
+        // Respond on touch-down, before the voice session has caught up.
+        .scaleEffect(pressedAt != nil ? 0.92 : 1)
+        .animation(.easeOut(duration: 0.08), value: pressedAt != nil)
         .padding(compact ? 4 : 28)
         .accessibilityLabel(Text(headline))
         .simultaneousGesture(DragGesture(minimumDistance: 0)

@@ -477,7 +477,8 @@ final class LiveVoiceService: NSObject {
 
     private func startCall(agentID: String, inConversation: Bool, holding: Bool) {
         guard !callActive else { return }
-        stop()
+        // Teardown deactivates the audio session, a blocking call: skip it when nothing is running.
+        if state != .idle { stop() }
         conversationAgentID = inConversation ? agentID : nil
         inputMode = holding ? .held : .handsFree
         activeAgentId = agentID
@@ -506,14 +507,27 @@ final class LiveVoiceService: NSObject {
                 self.fail(reason)
             })
             #else
-            do {
-                try self.configureSession()
-                TalkConnectTimings.shared.mark("audio ready")
-                self.startEarlyCapture()
-                self.startConnectChime()
-                self.openVoiceConnection()
-            } catch {
-                self.fail("Voice audio setup failed: \(error.localizedDescription)")
+            // Activating the session can block for a moment: keep it off the main thread so the
+            // button's pressed and connecting states draw right away.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Result { try self.configureSession() }
+                DispatchQueue.main.async {
+                    guard self.state == .connecting, self.captureGeneration == generation else {
+                        if self.state == .idle || self.state == .error {
+                            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                        }
+                        return
+                    }
+                    switch result {
+                    case .success:
+                        TalkConnectTimings.shared.mark("audio ready")
+                        self.startEarlyCapture()
+                        self.startConnectChime()
+                        self.openVoiceConnection()
+                    case .failure(let error):
+                        self.fail("Voice audio setup failed: \(error.localizedDescription)")
+                    }
+                }
             }
             #endif
         }
