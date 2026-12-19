@@ -1148,6 +1148,7 @@ final class OpenClawNodeService: NSObject {
         case "device.status":
             var status: [String: Any] = ["platform": localPlatform, "app": "AgentOnDemand"]
             if let battery = StatusDataService.buildBatteryStatus() { status["battery"] = battery }
+            status["telegram"] = TelegramDiagnostics.shared.snapshot()
             return status
         case "device.info":
             return ["platform": localPlatform, "app": "AgentOnDemand", "session": AutoResponderStore.sessionId]

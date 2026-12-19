@@ -14,6 +14,54 @@ import WatchKit
 import UIKit
 #endif
 
+/// Recent Telegram startup and login steps. The watch's device.status
+/// answer carries them, so a login that stalls on the wrist can be read from
+/// the gateway instead of the device. Step names and error text only: never
+/// phone numbers, login codes, passwords or QR links.
+final class TelegramDiagnostics {
+    static let shared = TelegramDiagnostics()
+    private let lock = NSLock()
+    private var events: [(at: Date, text: String)] = []
+    private var lastAuth = "none"
+    private var lastConnection = "none"
+
+    /// The enum case without its associated values (WaitCode carries the phone number).
+    static func caseName(_ value: Any) -> String {
+        String(String(describing: value).prefix { $0 != "(" })
+    }
+
+    func note(_ text: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        events.append((Date(), text))
+        if events.count > 40 { events.removeFirst(events.count - 40) }
+    }
+
+    func noteAuth(_ state: AuthorizationState) {
+        let name = Self.caseName(state)
+        lock.lock(); lastAuth = name; lock.unlock()
+        note("auth \(name)")
+    }
+
+    func noteConnection(_ state: ConnectionState) {
+        let name = Self.caseName(state)
+        lock.lock(); lastConnection = name; lock.unlock()
+        note("connection \(name)")
+    }
+
+    func snapshot() -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        let iso = ISO8601DateFormatter()
+        return [
+            "build": AppBuildInfo.sourceStamp,
+            "auth": lastAuth,
+            "connection": lastConnection,
+            "recent": events.map { "\(iso.string(from: $0.at)) \($0.text)" },
+        ]
+    }
+}
+
 final class TDLibManager {
     
     // Singleton
@@ -77,6 +125,7 @@ final class TDLibManager {
     }
     
     public func createClient() {
+        TelegramDiagnostics.shared.note("client created")
         self.client = self.manager.createClient(updateHandler: updateHandler)
     }
     
@@ -110,11 +159,13 @@ final class TDLibManager {
     }
     
     private func updateConnectionState(state: ConnectionState) {
+        TelegramDiagnostics.shared.noteConnection(state)
         self.delegates.forEach { $0.connectionStateUpdate(state: state) }
         self.connectionState = state
     }
     
     private func updateAuthorizationState(state: AuthorizationState) {
+        TelegramDiagnostics.shared.noteAuth(state)
         self.delegates.forEach { $0.authorizationStateUpdate(state: state) }
         self.authorizationState = state
         
@@ -229,11 +280,13 @@ final class TDLibManager {
                 
                 logger.log(result)
                 self.startupError = nil
+                TelegramDiagnostics.shared.note("parameters accepted")
 
             } catch {
                 logger.log(error, level: .error)
                 let message = (error as? TDLibKit.Error)?.message ?? String(describing: error)
                 self.startupError = message
+                TelegramDiagnostics.shared.note("parameters failed: \(message)")
                 NotificationCenter.default.post(name: Self.startupFailed, object: nil,
                                                 userInfo: ["message": message])
             }

@@ -33,7 +33,9 @@ class LoginViewModel: TDLibViewModel {
     }
     
     var isLoading: Bool = true
-    var errorMessage: String? = nil
+    var errorMessage: String? = nil {
+        didSet { if let errorMessage { TelegramDiagnostics.shared.note("login error: \(errorMessage)") } }
+    }
     var showFullscreenQR: Bool = false
     // Switching from a Telegram QR to phone login can require TDLib to
     // return to WaitPhoneNumber. Keep the pending number for that transition.
@@ -237,6 +239,7 @@ class LoginViewModel: TDLibViewModel {
         }
         guard !Self.qrRequestInFlight else { return }
         Self.qrRequestInFlight = true
+        TelegramDiagnostics.shared.note("QR requested")
         Task {
             defer { Task { @MainActor in Self.qrRequestInFlight = false } }
             do {
@@ -247,7 +250,10 @@ class LoginViewModel: TDLibViewModel {
                 let message = (error as? TDLibKit.Error)?.message ?? String(describing: error)
                 // Another model's request is already running: its link reaches
                 // this model too, so keep waiting instead of failing.
-                if message.localizedCaseInsensitiveContains("another authorization query") { return }
+                if message.localizedCaseInsensitiveContains("another authorization query") {
+                    TelegramDiagnostics.shared.note("QR request overlapped; waiting for the first")
+                    return
+                }
                 await MainActor.run {
                     self.qrWatchdog?.cancel()
                     self.isLoading = false
@@ -271,6 +277,7 @@ class LoginViewModel: TDLibViewModel {
         self.lastInputCta = phoneNumber
         self.pendingPhoneNumber = phoneNumber
         self.state = .phoneNumberLogin   // stops WaitPhoneNumber re-requesting a QR
+        TelegramDiagnostics.shared.note("phone number submitted")
 
         // Watchdog: if TDLib neither returns nor delivers a follow-up state
         // (e.g. it can't reach a data center), don't spin forever.
@@ -309,6 +316,7 @@ class LoginViewModel: TDLibViewModel {
 
                 if message.localizedCaseInsensitiveContains("unexpected"), !self.phoneResetInFlight {
                     // Wrong auth state (mid-QR): reset to WaitPhoneNumber and retry once.
+                    TelegramDiagnostics.shared.note("phone number refused mid-QR; resetting Telegram")
                     self.phoneResetInFlight = true
                     self.logout()
                     return
