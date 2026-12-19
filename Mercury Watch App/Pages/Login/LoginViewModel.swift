@@ -43,6 +43,59 @@ class LoginViewModel: TDLibViewModel {
     var showTermsOfService: Bool = !UserDefaults.standard.bool(forKey: "hasAcceptedTermsOfService")
     var qrCodeLink: String? = nil
     var lastInputCta: String? = nil
+    /// What TDLib is doing while the QR loads, shown under the spinner so a
+    /// stall says where it is (starting, waiting for network, connecting).
+    var telegramStatus = "Starting Telegram…"
+    private var startupObserver: NSObjectProtocol?
+    private var qrWatchdog: Task<Void, Never>? = nil
+
+    override init() {
+        super.init()
+        if let message = TDLibManager.shared.startupError { showStartupFailure(message) }
+        startupObserver = NotificationCenter.default.addObserver(
+            forName: TDLibManager.startupFailed, object: nil, queue: .main
+        ) { [weak self] note in
+            self?.showStartupFailure(note.userInfo?["message"] as? String ?? "unknown error")
+        }
+        armQRWatchdog()
+    }
+
+    deinit {
+        if let startupObserver { NotificationCenter.default.removeObserver(startupObserver) }
+        qrWatchdog?.cancel()
+    }
+
+    private func showStartupFailure(_ message: String) {
+        Task { @MainActor in
+            self.qrWatchdog?.cancel()
+            self.isLoading = false
+            self.errorMessage = "Telegram did not start: \(message)"
+        }
+    }
+
+    /// The QR request has no reply when TDLib cannot reach Telegram, and the
+    /// spinner covered every way out. Give up after 25 s and say how far it got.
+    private func armQRWatchdog() {
+        qrWatchdog?.cancel()
+        qrWatchdog = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(25))
+            guard !Task.isCancelled, self.isLoading, self.qrCodeLink == nil, self.state == nil else { return }
+            self.isLoading = false
+            self.errorMessage = "No QR from Telegram after 25 s. Last status: \(self.telegramStatus)"
+        }
+    }
+
+    override func connectionStateUpdate(state: ConnectionState) {
+        let text: String
+        switch state {
+        case .connectionStateWaitingForNetwork: text = "Waiting for network"
+        case .connectionStateConnectingToProxy: text = "Connecting to proxy…"
+        case .connectionStateConnecting: text = "Connecting to Telegram…"
+        case .connectionStateUpdating: text = "Updating…"
+        case .connectionStateReady: text = "Connected to Telegram"
+        }
+        Task { @MainActor in self.telegramStatus = text }
+    }
     
     let tutorialSteps = [
         "Open Telegram on your phone",
@@ -110,7 +163,11 @@ class LoginViewModel: TDLibViewModel {
     }
     
     override func authorizationStateUpdate(state: AuthorizationState) {
-        
+
+        if case .authorizationStateWaitTdlibParameters = state {
+            Task { @MainActor in self.telegramStatus = "Starting Telegram…" }
+        }
+
         switch state {
             
         case .authorizationStateWaitPhoneNumber: // Triggered at app start and after each logout
@@ -131,6 +188,7 @@ class LoginViewModel: TDLibViewModel {
             
         case .authorizationStateWaitOtherDeviceConfirmation(let info): // Requested qrcode login, link available
             Task { @MainActor in
+                self.qrWatchdog?.cancel()
                 withAnimation {
                     if self.qrCodeLink == nil {
                         self.state = .qrCodeLogin
@@ -161,15 +219,21 @@ class LoginViewModel: TDLibViewModel {
     func getQrcodeLink() {
         errorMessage = nil
         isLoading = true
+        if TDLibManager.shared.connectionState != .connectionStateReady {
+            telegramStatus = "Requesting QR code…"
+        }
+        armQRWatchdog()
         Task {
             do {
                 let result = try await TDLibManager.shared.client?.requestQrCodeAuthentication(otherUserIds: [])
                 self.logger.log(result)
                 
             } catch {
+                let message = (error as? TDLibKit.Error)?.message ?? String(describing: error)
                 await MainActor.run {
+                    self.qrWatchdog?.cancel()
                     self.isLoading = false
-                    self.errorMessage = "Could not get a Telegram QR. Try again or use your phone number."
+                    self.errorMessage = "Could not get a Telegram QR (\(message)). Try again or use your phone number."
                 }
             }
         }

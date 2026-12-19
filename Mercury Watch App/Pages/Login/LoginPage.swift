@@ -21,8 +21,11 @@ struct LoginPage: View {
         NavigationStack {
             VStack {
                 if let error = vm.errorMessage, vm.qrCodeLink == nil, !vm.isLoading {
-                    Text(error).font(.caption)
-                    Button("Retry", action: vm.getQrcodeLink)
+                    ScrollView {
+                        Text(error).font(.caption)
+                        Button("Retry", action: vm.getQrcodeLink)
+                        Button("Use phone number", action: vm.didPressLoginButton)
+                    }
                 } else {
                     QR()
                     Text(vm.state == nil ? "Connecting..." : "Scan with Telegram")
@@ -48,7 +51,22 @@ struct LoginPage: View {
                     .opacity(vm.showFullscreenQR ? 0 : 1)
                 }
             }
-            .loadable(isLoading: vm.isLoading)
+            .overlay {
+                // Not .loadable: say what Telegram is doing, so a stall is readable.
+                if vm.isLoading {
+                    ZStack {
+                        Rectangle()
+                            .foregroundStyle(.thinMaterial)
+                            .ignoresSafeArea(edges: .all)
+                        VStack(spacing: 8) {
+                            ProgressView()
+                            Text(vm.telegramStatus)
+                                .font(.footnote)
+                                .multilineTextAlignment(.center)
+                        }
+                    }
+                }
+            }
             .sheet(isPresented: .constant(vm.showTermsOfService)) {
                 AlertView.termsOfService {
                     vm.didPressAcceptTermsOfService()

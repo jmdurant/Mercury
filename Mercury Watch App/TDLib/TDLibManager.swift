@@ -24,6 +24,10 @@ final class TDLibManager {
     public var client: TDLibClient?
     public var connectionState: ConnectionState?
     public var authorizationState: AuthorizationState?
+    /// Why setTdlibParameters last failed, if it did. Without it the login
+    /// screen just spins, so it is shown there (see LoginViewModel).
+    public private(set) var startupError: String?
+    static let startupFailed = Notification.Name("TDLibManager.startupFailed")
     
     private var isClosing = false
     private let tdlibPath = FileManager.default
@@ -224,9 +228,14 @@ final class TDLibManager {
                 }
                 
                 logger.log(result)
-        
+                self.startupError = nil
+
             } catch {
                 logger.log(error, level: .error)
+                let message = (error as? TDLibKit.Error)?.message ?? String(describing: error)
+                self.startupError = message
+                NotificationCenter.default.post(name: Self.startupFailed, object: nil,
+                                                userInfo: ["message": message])
             }
         }
     }
