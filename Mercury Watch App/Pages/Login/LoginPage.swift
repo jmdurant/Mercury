@@ -10,10 +10,22 @@ import SwiftUI
 struct LoginPage: View {
     @State private var vm: LoginViewModel
 
+    /// SwiftUI runs this init again whenever the parent redraws the sheet,
+    /// and every LoginViewModel subscribes to TDLib and reacts to its auth
+    /// state. Extra models asked Telegram for a QR behind the visible one's
+    /// back: "Another authorization query has started", and on the number
+    /// path a hidden model's QR request knocked TDLib out of WaitPhoneNumber
+    /// so the number went nowhere. Keep one model until Telegram signs in.
+    private static var current: LoginViewModel?
+
     init() {
-        let model: LoginViewModel = AppState.shared.isMock
+        if AppState.shared.isAuthenticated == true || AppState.shared.isMock != (Self.current is LoginViewModelMock) {
+            Self.current = nil
+        }
+        let model: LoginViewModel = Self.current ?? (AppState.shared.isMock
             ? LoginViewModelMock()
-            : LoginViewModel()
+            : LoginViewModel())
+        Self.current = model
         _vm = State(initialValue: model)
     }
     
