@@ -949,7 +949,7 @@ final class WatchTalkCall: NSObject, CXProviderDelegate {
                 guard let self, self.callUUID == uuid else { return }
                 let failed = self.onFailed
                 self.clear()
-                failed?("Could not start the Talk call: \(error.localizedDescription)")
+                failed?("Could not start the Talk call (CallKit \((error as NSError).code)): \(error.localizedDescription)")
             }
         }
     }
