@@ -387,6 +387,8 @@ final class LiveVoiceService: NSObject {
     let turn = VoiceTurn()
     private(set) var conversationAgentID: String?
     private(set) var inputMode: ConversationInput = .handsFree
+    /// A push-to-talk turn finished before Talk was ready: send it once it is.
+    private(set) var sendWhenReady = false
     private var releaseTimeout: DispatchWorkItem?
     var callActive: Bool { state == .connecting || state == .live }
 
@@ -402,9 +404,19 @@ final class LiveVoiceService: NSObject {
 
     func releaseHold() {
         guard inputMode == .held else { return }
-        // A late permission or connection callback must never start recording.
-        if state == .connecting { stop() }
-        else if state == .live { setInput(.released) }
+        if state == .connecting {
+            // Recording starts with the audio session, before the slow gateway
+            // connection: keep what was said and send it once Talk is ready.
+            // With no recording yet there is nothing to send.
+            if hasCaptureTap { sendWhenReady = true; detachMicrophone() }
+            else { stop() }
+        } else if state == .live { setInput(.released) }
+    }
+
+    /// Push-to-talk records while Talk connects (the watch takes several seconds).
+    private func startEarlyCapture() {
+        guard inputMode == .held, !sendWhenReady else { return }
+        try? startCapture()
     }
 
     func toggleMute() {
@@ -462,6 +474,7 @@ final class LiveVoiceService: NSObject {
             self.talkCall.onEnded = { [weak self] in self?.stop() }
             self.talkCall.begin(activated: { [weak self] in
                 guard let self, self.state == .connecting, self.captureGeneration == generation else { return }
+                self.startEarlyCapture()
                 self.openVoiceConnection()
             }, failed: { [weak self] reason in
                 guard let self, self.state == .connecting, self.captureGeneration == generation else { return }
@@ -470,6 +483,7 @@ final class LiveVoiceService: NSObject {
             #else
             do {
                 try self.configureSession()
+                self.startEarlyCapture()
                 self.openVoiceConnection()
             } catch {
                 self.fail("Voice audio setup failed: \(error.localizedDescription)")
@@ -496,6 +510,7 @@ final class LiveVoiceService: NSObject {
         releaseTimeout?.cancel()
         releaseTimeout = nil
         inputMode = .handsFree
+        sendWhenReady = false
         if finalState == .idle { conversationAgentID = nil }
         state = finalState
         socketTimeout?.cancel(); socketTimeout = nil
@@ -515,6 +530,10 @@ final class LiveVoiceService: NSObject {
     }
 
     private func callConnected() {
+        if sendWhenReady {
+            sendWhenReady = false
+            setInput(.released)
+        }
         #if os(watchOS)
         talkCall.connected()
         // The watch may only open the operator socket during the call: load agents now.
@@ -620,7 +639,7 @@ final class LiveVoiceService: NSObject {
         connection.onReady = { [weak self, weak connection] contract in
             guard let self, let connection, self.relay === connection, self.state == .connecting else { return }
             do {
-                if !self.usesPTTAudioSession || self.pttAudioActive { try self.startCapture() }
+                if (!self.usesPTTAudioSession || self.pttAudioActive) && !self.sendWhenReady { try self.startCapture() }
                 self.activeModel = contract.model
                 self.lastActivityAt = Date()
                 self.state = .live
@@ -744,7 +763,8 @@ final class LiveVoiceService: NSObject {
               let data = pcmData(from: converted) else { return }
         // State and the silence clock are shared with socket callbacks on main.
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.state == .live, self.inputMode.captures, self.captureGeneration == generation else { return }
+            guard let self, self.inputMode.captures, self.captureGeneration == generation,
+                  self.state == .live || (self.state == .connecting && self.inputMode == .held) else { return }
             self.turn.updateLevel(level)
             if self.inputMode == .held {
                 switch self.turn.capture(data, rms: level, sampleRate: Int(format.sampleRate)) {
@@ -794,7 +814,7 @@ final class LiveVoiceService: NSObject {
             guard let self, let client, self.ws === client, self.state == .connecting else { return }
             self.socketTimeout?.cancel(); self.socketTimeout = nil
             do {
-                if !self.usesPTTAudioSession || self.pttAudioActive { try self.startCapture() }
+                if (!self.usesPTTAudioSession || self.pttAudioActive) && !self.sendWhenReady { try self.startCapture() }
                 self.lastActivityAt = Date()
                 self.state = .live
                 self.callConnected()

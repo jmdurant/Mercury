@@ -227,7 +227,11 @@ struct AgentVoiceControls: View {
     }
     private var headline: String {
         if cancelling { return "Release to cancel" }
-        if connecting { return recording && !voice.turn.latched ? "Keep holding…" : "Connecting…" }
+        if connecting {
+            if voice.sendWhenReady { return "Sending…" }
+            if recording { return voice.turn.latched ? "Tap to send" : "Release to send" }
+            return "Connecting…"
+        }
         if sending { return "Sending…" }
         if recording { return voice.turn.latched ? "Tap to send" : "Release to send" }
         if muted { return "Muted" }
@@ -237,7 +241,10 @@ struct AgentVoiceControls: View {
     }
     private var hint: String {
         if cancelling { return "Slide back to keep recording" }
-        if connecting { return "Wait for the microphone" }
+        if connecting {
+            if voice.sendWhenReady { return "Sends when connected" }
+            return recording ? "Recording · Connecting" : "Wait for the microphone"
+        }
         if sending { return "Microphone off" }
         if live { return muted ? "Tap to unmute" : "Live · Tap to mute" }
         if recording {
