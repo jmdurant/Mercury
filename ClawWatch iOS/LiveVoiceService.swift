@@ -480,8 +480,8 @@ final class LiveVoiceService: NSObject {
             self.talkCall.begin(activated: { [weak self] in
                 guard let self, self.state == .connecting, self.captureGeneration == generation else { return }
                 TalkConnectTimings.shared.mark("call active")
-                self.startConnectChime()
                 self.startEarlyCapture()
+                self.startConnectChime()
                 self.openVoiceConnection()
             }, failed: { [weak self] reason in
                 guard let self, self.state == .connecting, self.captureGeneration == generation else { return }
@@ -491,8 +491,8 @@ final class LiveVoiceService: NSObject {
             do {
                 try self.configureSession()
                 TalkConnectTimings.shared.mark("audio ready")
-                self.startConnectChime()
                 self.startEarlyCapture()
+                self.startConnectChime()
                 self.openVoiceConnection()
             } catch {
                 self.fail("Voice audio setup failed: \(error.localizedDescription)")
@@ -554,22 +554,32 @@ final class LiveVoiceService: NSObject {
         #endif
     }
 
-    /// Hands-free only: push-to-talk records while connecting, and the bell
-    /// would end up in that recording.
+    /// In tap-and-send the mic is already recording, so the bell goes through
+    /// the engine's player, whose output voice processing cancels from the
+    /// recording. Hands-free has no engine running yet and uses a plain player.
     private func startConnectChime() {
-        guard inputMode == .handsFree, connectChime == nil,
-              let player = try? AVAudioPlayer(data: TalkChime.wav) else { return }
-        player.volume = 0.7
-        connectChime = player
-        player.play()
+        guard connectChimeRepeat == nil, connectChime == nil else { return }
+        playConnectChime()
         scheduleConnectChime()
+    }
+
+    private func playConnectChime() {
+        if engine.isRunning, playerNode.engine != nil,
+           let buffer = pcmBuffer(from: TalkChime.pcm, format: playbackFormat) {
+            playerNode.scheduleBuffer(buffer, completionHandler: nil)
+            if !playerNode.isPlaying { playerNode.play() }
+            return
+        }
+        if connectChime == nil { connectChime = try? AVAudioPlayer(data: TalkChime.wav) }
+        connectChime?.volume = 0.7
+        connectChime?.currentTime = 0
+        connectChime?.play()
     }
 
     private func scheduleConnectChime() {
         let repeatChime = DispatchWorkItem { [weak self] in
-            guard let self, self.state == .connecting, let player = self.connectChime else { return }
-            player.currentTime = 0
-            player.play()
+            guard let self, self.state == .connecting else { return }
+            self.playConnectChime()
             self.scheduleConnectChime()
         }
         connectChimeRepeat = repeatChime
@@ -1080,6 +1090,9 @@ final class WatchTalkCall: NSObject, CXProviderDelegate {
 /// The four-note bell the voice server plays while the agent thinks (rc-voice
 /// thinkingChime), made here so it can play before Talk is connected.
 enum TalkChime {
+    /// Raw PCM16 mono at 24 kHz, the Talk playback format.
+    static var pcm: Data { wav.subdata(in: 44..<wav.count) }
+
     static let wav: Data = {
         let rate = 24_000
         let notes: [Double] = [784, 988, 1175, 1568]
