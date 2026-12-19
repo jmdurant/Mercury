@@ -40,9 +40,17 @@
 	<array>
 		<string>_openclaw-gw._tcp</string>
 	</array>
+	<!-- watchOS has no raw sockets, so TDLib reaches Telegram with MTProto
+	     over plain HTTP through the system URL loader, to data-center IP
+	     addresses (http://149.154.x.x:80). ATS blocks that with -1022
+	     (secure connection required), and exception domains cannot name IP
+	     addresses, so Telegram never connects. Arbitrary loads it is, as
+	     upstream ships; MTProto encrypts the traffic itself. Do not add
+	     NSAllowsLocalNetworking back: its presence makes the system ignore
+	     NSAllowsArbitraryLoads. Local gateway HTTP is covered by this too. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsLocalNetworking</key>
+		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
 	<key>WKCompanionAppBundleIdentifier</key>
