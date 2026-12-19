@@ -207,6 +207,9 @@ final class LiveVoiceService: NSObject {
             : []
     }
     private let logger = LoggerService(LiveVoiceService.self)
+    // The thinking bell, repeated while Talk connects so the wait isn't silent.
+    private var connectChime: AVAudioPlayer?
+    private var connectChimeRepeat: DispatchWorkItem?
 
     private var uploadFormat = AVAudioFormat(
         commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
@@ -463,6 +466,7 @@ final class LiveVoiceService: NSObject {
         prepareVoiceSession()
         usesPTTAudioSession = false
         state = .connecting
+        TalkConnectTimings.shared.begin(inConversation ? "conversation" : "talk", holding ? "hold" : "hands-free")
         #if os(watchOS)
         runtimeSession.start()
         #endif
@@ -470,10 +474,13 @@ final class LiveVoiceService: NSObject {
         requestMicrophoneAccess { [weak self] granted in
             guard let self, self.state == .connecting, self.captureGeneration == generation else { return }
             guard granted else { self.fail("Allow microphone access for AgentOnDemand in Settings, then try again."); return }
+            TalkConnectTimings.shared.mark("microphone allowed")
             #if os(watchOS)
             self.talkCall.onEnded = { [weak self] in self?.stop() }
             self.talkCall.begin(activated: { [weak self] in
                 guard let self, self.state == .connecting, self.captureGeneration == generation else { return }
+                TalkConnectTimings.shared.mark("call active")
+                self.startConnectChime()
                 self.startEarlyCapture()
                 self.openVoiceConnection()
             }, failed: { [weak self] reason in
@@ -483,6 +490,8 @@ final class LiveVoiceService: NSObject {
             #else
             do {
                 try self.configureSession()
+                TalkConnectTimings.shared.mark("audio ready")
+                self.startConnectChime()
                 self.startEarlyCapture()
                 self.openVoiceConnection()
             } catch {
@@ -502,10 +511,13 @@ final class LiveVoiceService: NSObject {
 
     private func fail(_ reason: String) {
         lastError = reason
+        TalkConnectTimings.shared.finish("failed: \(reason)")
         tearDown(finalState: .error)
     }
 
     private func tearDown(finalState: State) {
+        stopConnectChime()
+        TalkConnectTimings.shared.finish(finalState == .idle ? "stopped" : "ended")
         turn.reset()
         releaseTimeout?.cancel()
         releaseTimeout = nil
@@ -540,6 +552,35 @@ final class LiveVoiceService: NSObject {
         let node = OpenClawNodeService.shared
         if node.agents.isEmpty && node.status == .connected { node.fetchAgents() }
         #endif
+    }
+
+    /// Hands-free only: push-to-talk records while connecting, and the bell
+    /// would end up in that recording.
+    private func startConnectChime() {
+        guard inputMode == .handsFree, connectChime == nil,
+              let player = try? AVAudioPlayer(data: TalkChime.wav) else { return }
+        player.volume = 0.7
+        connectChime = player
+        player.play()
+        scheduleConnectChime()
+    }
+
+    private func scheduleConnectChime() {
+        let repeatChime = DispatchWorkItem { [weak self] in
+            guard let self, self.state == .connecting, let player = self.connectChime else { return }
+            player.currentTime = 0
+            player.play()
+            self.scheduleConnectChime()
+        }
+        connectChimeRepeat = repeatChime
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: repeatChime)
+    }
+
+    private func stopConnectChime() {
+        connectChimeRepeat?.cancel()
+        connectChimeRepeat = nil
+        connectChime?.stop()
+        connectChime = nil
     }
 
     private func detachMicrophone() {
@@ -624,6 +665,7 @@ final class LiveVoiceService: NSObject {
             return
         }
         let node = OpenClawNodeService.shared
+        TalkConnectTimings.shared.mark("dialing gateway")
         let credential = node.voiceCredential()
         let gatewayIdentity = node.voiceGatewayIdentity
         let selectedModel = talkModel
@@ -635,9 +677,14 @@ final class LiveVoiceService: NSObject {
                                                scopes: selectedModel.scopes)
         }
         relay = connection
-        connection.onAuthenticated = { token in node.saveVoiceToken(token, gatewayIdentity: gatewayIdentity) }
+        connection.onAuthenticated = { token in
+            TalkConnectTimings.shared.mark("gateway authenticated")
+            node.saveVoiceToken(token, gatewayIdentity: gatewayIdentity)
+        }
         connection.onReady = { [weak self, weak connection] contract in
             guard let self, let connection, self.relay === connection, self.state == .connecting else { return }
+            self.stopConnectChime()
+            TalkConnectTimings.shared.finish("ready")
             do {
                 if (!self.usesPTTAudioSession || self.pttAudioActive) && !self.sendWhenReady { try self.startCapture() }
                 self.activeModel = contract.model
@@ -1028,3 +1075,80 @@ final class WatchTalkCall: NSObject, CXProviderDelegate {
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {}
 }
 #endif
+
+
+/// The four-note bell the voice server plays while the agent thinks (rc-voice
+/// thinkingChime), made here so it can play before Talk is connected.
+enum TalkChime {
+    static let wav: Data = {
+        let rate = 24_000
+        let notes: [Double] = [784, 988, 1175, 1568]
+        let noteSamples = Int((Double(rate) * 0.085).rounded())
+        let gapSamples = Int((Double(rate) * 0.025).rounded())
+        var pcm: [Int16] = []
+        pcm.reserveCapacity((noteSamples + gapSamples) * notes.count)
+        for freq in notes {
+            for i in 0..<noteSamples {
+                let t = Double(i) / Double(rate)
+                // fast attack, gentle decay; a quiet octave overtone for a bell tone
+                let envelope = min(1, Double(i) / (Double(rate) * 0.006)) * exp(-Double(i) / (Double(noteSamples) * 0.45))
+                let tone = sin(2 * Double.pi * freq * t) + 0.25 * sin(4 * Double.pi * freq * t)
+                pcm.append(Int16((tone * envelope * 0.16 * 32767).rounded()))
+            }
+            pcm.append(contentsOf: repeatElement(Int16(0), count: gapSamples))
+        }
+        var data = Data()
+        func append32(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+        func append16(_ value: UInt16) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+        let byteCount = UInt32(pcm.count * 2)
+        data.append(contentsOf: Array("RIFF".utf8)); append32(36 + byteCount)
+        data.append(contentsOf: Array("WAVE".utf8))
+        data.append(contentsOf: Array("fmt ".utf8)); append32(16); append16(1); append16(1)
+        append32(UInt32(rate)); append32(UInt32(rate * 2)); append16(2); append16(16)
+        data.append(contentsOf: Array("data".utf8)); append32(byteCount)
+        for sample in pcm { withUnsafeBytes(of: sample.littleEndian) { data.append(contentsOf: $0) } }
+        return data
+    }()
+}
+
+/// When each step of starting Talk happened, for the last five sessions.
+/// device.info and device.status carry it, so a slow "Connecting" can be read
+/// from the gateway instead of guessed at. Step names and offsets only.
+final class TalkConnectTimings {
+    static let shared = TalkConnectTimings()
+    private let lock = NSLock()
+    private var sessions: [(started: Foundation.Date, steps: [String])] = []
+    private var current: Foundation.Date?
+
+    func begin(_ kind: String, _ input: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Foundation.Date()
+        current = now
+        sessions.append((now, ["start \(kind) \(input)"]))
+        if sessions.count > 5 { sessions.removeFirst(sessions.count - 5) }
+    }
+
+    func mark(_ step: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let started = current, !sessions.isEmpty, sessions[sessions.count - 1].steps.count < 24 else { return }
+        let ms = Int(Foundation.Date().timeIntervalSince(started) * 1000)
+        sessions[sessions.count - 1].steps.append("\(step) +\(ms)ms")
+    }
+
+    /// Records the outcome once; later calls (teardown after ready) are ignored.
+    func finish(_ outcome: String) {
+        mark(outcome)
+        lock.lock()
+        current = nil
+        lock.unlock()
+    }
+
+    func snapshot() -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        let iso = ISO8601DateFormatter()
+        return sessions.map { ["started": iso.string(from: $0.started), "steps": $0.steps] }
+    }
+}

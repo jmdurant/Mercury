@@ -1149,9 +1149,11 @@ final class OpenClawNodeService: NSObject {
             var status: [String: Any] = ["platform": localPlatform, "app": "AgentOnDemand"]
             if let battery = StatusDataService.buildBatteryStatus() { status["battery"] = battery }
             status["telegram"] = TelegramDiagnostics.shared.snapshot()
+            status["talk"] = TalkConnectTimings.shared.snapshot()
             return status
         case "device.info":
-            return ["platform": localPlatform, "app": "AgentOnDemand", "session": AutoResponderStore.sessionId]
+            return ["platform": localPlatform, "app": "AgentOnDemand", "session": AutoResponderStore.sessionId,
+                    "talk": TalkConnectTimings.shared.snapshot()]
         default:
             #if os(iOS)
             // watch-exclusive sensors: relay to the watch over WatchConnectivity
