@@ -21,7 +21,7 @@ import UIKit
 final class TelegramDiagnostics {
     static let shared = TelegramDiagnostics()
     private let lock = NSLock()
-    private var events: [(at: Date, text: String)] = []
+    private var events: [(at: Foundation.Date, text: String)] = []
     private var lastAuth = "none"
     private var lastConnection = "none"
 
@@ -33,7 +33,7 @@ final class TelegramDiagnostics {
     func note(_ text: String) {
         lock.lock()
         defer { lock.unlock() }
-        events.append((Date(), text))
+        events.append((Foundation.Date(), text))
         if events.count > 40 { events.removeFirst(events.count - 40) }
     }
 
