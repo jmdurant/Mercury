@@ -58,7 +58,39 @@ final class TelegramDiagnostics {
             "auth": lastAuth,
             "connection": lastConnection,
             "recent": events.map { "\(iso.string(from: $0.at)) \($0.text)" },
+            "tdlibLog": Self.tdlibLogTail(),
         ]
+    }
+
+    /// TDLib's log file, beside (not inside) its database so a logout's
+    /// database wipe keeps the history of what went wrong.
+    static let tdlibLogPath: String? = FileManager.default
+        .urls(for: .cachesDirectory, in: .userDomainMask).first?
+        .appendingPathComponent("tdlib.log").path
+
+    private static let logKeywords = ["connect", "network", "socket", "proxy", "error", "fail",
+                                      "timeout", "refused", "denied", "permitted", "dc", "auth", "ssl", "tls"]
+
+    /// The last network and error lines of TDLib's log. Runs of 6+ digits
+    /// (phone numbers, user ids, codes) are masked; lines are capped.
+    static func tdlibLogTail(maxLines: Int = 40) -> [String] {
+        guard let path = tdlibLogPath, let handle = FileHandle(forReadingAtPath: path) else { return [] }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        try? handle.seek(toOffset: size > 131_072 ? size - 131_072 : 0)
+        guard let data = try? handle.readToEnd(), let text = String(data: data, encoding: .utf8) else { return [] }
+        let digits = try? NSRegularExpression(pattern: "\\d{6,}")
+        let lines = text.split(separator: "\n").map(String.init).filter { line in
+            let lower = line.lowercased()
+            return logKeywords.contains { lower.contains($0) }
+        }
+        return lines.suffix(maxLines).map { line in
+            var clipped = String(line.prefix(300))
+            if let digits {
+                clipped = digits.stringByReplacingMatches(in: clipped, range: NSRange(clipped.startIndex..., in: clipped), withTemplate: "#")
+            }
+            return clipped
+        }
     }
 }
 
@@ -259,11 +291,16 @@ final class TDLibManager {
                     useTestDc: false
                 )
                 
-                #if DEBUG
-                try await self.client?.setLogVerbosityLevel(newVerbosityLevel: 1)
-                #else
-                try await self.client?.setLogVerbosityLevel(newVerbosityLevel: 0)
-                #endif
+                // TDLib's own log goes to a small rotating file: it records each
+                // connection attempt and why it failed, which the steps above
+                // can't show. device.status returns a filtered tail of it.
+                if let logPath = TelegramDiagnostics.tdlibLogPath {
+                    _ = try? await self.client?.setLogStream(logStream: .logStreamFile(
+                        LogStreamFile(maxFileSize: 1_000_000, path: logPath, redirectStderr: false)))
+                    _ = try? await self.client?.setLogVerbosityLevel(newVerbosityLevel: 3)
+                } else {
+                    try await self.client?.setLogVerbosityLevel(newVerbosityLevel: 0)
+                }
                 
                 let options = [
                     "disable_network_statistics",

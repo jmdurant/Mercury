@@ -11,7 +11,7 @@
 import Foundation
 
 public enum AppBuildInfo {
-    public static let sourceStamp = "2026-12-19.5 tg-diagnostics"
+    public static let sourceStamp = "2026-12-19.6 tg-diagnostics-log"
 
     public static func line(bundle: Bundle = .main) -> String {
         let info = bundle.infoDictionary
