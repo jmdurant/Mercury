@@ -302,10 +302,28 @@ struct AgentVoiceControls: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: touching) { _, down in
             // Cancelled gestures do not call onEnded. Never leave an open mic.
-            if !down && pressedAt != nil { cancelPress() }
+            guard !down, pressedAt != nil else { return }
+            #if os(watchOS)
+            // Starting the Talk CallKit call takes over the screen and cancels the
+            // touch. That is not the user cancelling: switch the press to a tap
+            // turn, which keeps recording until a tap (or auto-send) sends it.
+            if connecting {
+                pressedAt = nil
+                cancelling = false
+                if recording { _ = voice.turn.lift(after: 0) }
+                return
+            }
+            #endif
+            cancelPress()
         }
         .onChange(of: phase) { _, next in
+            #if os(watchOS)
+            // The CallKit call briefly makes the app inactive while it starts;
+            // only leaving the app ends a recording.
+            if next == .background && recording { cancelPress() }
+            #else
             if next != .active && recording { cancelPress() }
+            #endif
         }
         .onDisappear {
             pressedAt = nil
