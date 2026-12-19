@@ -77,8 +77,14 @@ public final class OpenClawTalkRelay {
     private var closeRequested = false
     // Retain the connection through close acknowledgement, including a late create response.
     private var shutdownHold: OpenClawTalkRelay?
+    private struct QueuedAudio { let data: Data; let acknowledged: (() -> Void)? }
+    private static let maxAudioRequests = 4
+    private static let maxAudioRequestBytes = 48000
+    /// About 15 s of 24 kHz PCM16 waiting to upload before giving up.
+    private static let maxQueuedAudioBytes = 720_000
+    private var queuedAudio: [QueuedAudio] = []
+    private var queuedAudioBytes = 0
     private var audioRequests = 0
-    private var audioBytes = 0
     private var inputSamples: Int64 = 0
     private var hasInput = false
     private let inputOrigin = ProcessInfo.processInfo.systemUptime * 1000
@@ -144,27 +150,52 @@ public final class OpenClawTalkRelay {
         appendAudio(data, acknowledged: nil)
     }
 
+    /// Microphone buffers arrive every few tens of milliseconds. Queue them and
+    /// send each request with everything queued so far, so a slow link (a watch
+    /// relaying through its phone) batches audio instead of piling up requests.
     private func appendAudio(_ data: Data, acknowledged: (() -> Void)?) {
-        guard ready, !closing, !closed, let sessionId, let contract, !data.isEmpty else { return }
-        guard data.count.isMultiple(of: 2), data.count <= 48000,
-              audioRequests < 48, audioBytes + data.count <= 96000 else {
+        guard ready, !closing, !closed, sessionId != nil, contract != nil, !data.isEmpty else { return }
+        guard data.count.isMultiple(of: 2), queuedAudioBytes + data.count <= Self.maxQueuedAudioBytes else {
             fail("Voice upload fell behind. Check the connection and try again.")
             return
         }
         hasInput = true
-        audioRequests += 1
-        audioBytes += data.count
-        let timestamp = inputOrigin + Double(inputSamples) * 1000 / contract.inputRate
-        inputSamples += Int64(data.count / 2)
-        request("talk.session.appendAudio", ["sessionId": sessionId,
-                    "audioBase64": data.base64EncodedString(), "timestamp": timestamp], timeout: 8) { [weak self] result in
-            guard let self else { return }
-            self.audioRequests -= 1
-            self.audioBytes -= data.count
-            guard !self.closing else { return }
-            switch result {
-            case .failure(let error): self.fail(error.message)
-            case .success: acknowledged?()
+        var offset = 0
+        while offset < data.count {
+            let end = min(offset + Self.maxAudioRequestBytes, data.count)
+            queuedAudio.append(QueuedAudio(data: data.subdata(in: offset..<end),
+                                           acknowledged: end == data.count ? acknowledged : nil))
+            offset = end
+        }
+        queuedAudioBytes += data.count
+        pumpAudio()
+    }
+
+    private func pumpAudio() {
+        while audioRequests < Self.maxAudioRequests, !queuedAudio.isEmpty,
+              ready, !closing, !closed, let sessionId, let contract {
+            var chunk = Data()
+            var acks: [() -> Void] = []
+            while let next = queuedAudio.first, chunk.count + next.data.count <= Self.maxAudioRequestBytes {
+                queuedAudio.removeFirst()
+                chunk.append(next.data)
+                if let ack = next.acknowledged { acks.append(ack); break }
+            }
+            queuedAudioBytes -= chunk.count
+            audioRequests += 1
+            let timestamp = inputOrigin + Double(inputSamples) * 1000 / contract.inputRate
+            inputSamples += Int64(chunk.count / 2)
+            request("talk.session.appendAudio", ["sessionId": sessionId,
+                        "audioBase64": chunk.base64EncodedString(), "timestamp": timestamp], timeout: 15) { [weak self] result in
+                guard let self else { return }
+                self.audioRequests -= 1
+                guard !self.closing else { return }
+                switch result {
+                case .failure(let error): self.fail(error.message)
+                case .success:
+                    acks.forEach { $0() }
+                    self.pumpAudio()
+                }
             }
         }
     }
@@ -191,6 +222,7 @@ public final class OpenClawTalkRelay {
         onReady = nil; onAudio = nil; onClear = nil; onMark = nil
         onTranscript = nil; onError = nil; onNotice = nil; onEnded = nil
         earlyEvents.removeAll(); earlyEventBytes = 0
+        queuedAudio.removeAll(); queuedAudioBytes = 0
         if sessionId != nil { closeSession() }
         else if !creating { finishClose() }
         // A create already sent still owns cleanup. Its response or deadline closes us.

@@ -295,9 +295,40 @@ final class OpenClawTalkRelayTests: XCTestCase {
         ws.authenticate()
         ws.createSession()
         ws.talkEvent("ready")
-        for _ in 0..<49 { relay.appendAudio(Data([0, 0])) }
+        // Four requests go out; the rest queues until about 15 s of audio is waiting.
+        for _ in 0..<18 { relay.appendAudio(Data(count: 48000)) }
+        XCTAssertFalse(failed)
+        for _ in 0..<2 { relay.appendAudio(Data(count: 48000)) }
         XCTAssertTrue(failed)
         ws.reply(method: "talk.session.close", payload: ["ok": true])
+    }
+
+    func testSlowUploadsBatchQueuedAudio() {
+        let ws = MockWebSocketTransport()
+        let relay = OpenClawTalkRelay(agentId: "nurse", model: nil, client: ws) { _ in [:] }
+        var failed = false
+        relay.onError = { _ in failed = true }
+        relay.start { _ in }
+        ws.authenticate()
+        ws.createSession()
+        ws.talkEvent("ready")
+        func appends() -> [[String: Any]] { ws.sent.filter { $0["method"] as? String == "talk.session.appendAudio" } }
+        // Small microphone buffers: four go out at once, the rest wait in order.
+        for i in 0..<100 { relay.appendAudio(Data([UInt8(i), 0])) }
+        XCTAssertFalse(failed)
+        XCTAssertEqual(appends().count, 4)
+        ws.reply(method: "talk.session.appendAudio", payload: ["ok": true])
+        let batches = appends()
+        XCTAssertEqual(batches.count, 5)
+        let params = batches[4]["params"] as? [String: Any]
+        let audio = Data(base64Encoded: params?["audioBase64"] as? String ?? "") ?? Data()
+        XCTAssertEqual(audio.count, 96 * 2)
+        XCTAssertEqual(audio.first, 4)
+        XCTAssertEqual(audio[audio.startIndex + 190], 99)
+        let first = (batches[0]["params"] as? [String: Any])?["timestamp"] as? Double ?? -1
+        let fifth = params?["timestamp"] as? Double ?? -1
+        XCTAssertEqual(fifth - first, 4 * 1000 / 24000, accuracy: 0.001)
+        XCTAssertFalse(failed)
     }
 
     #if canImport(Network)
