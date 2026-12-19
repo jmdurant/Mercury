@@ -86,7 +86,10 @@ public enum ConversationInput {
     /// Realtime providers detect the end of a turn from PCM silence. Finish the
     /// turn without keeping the microphone open while waiting for the response.
     public static func silence(sampleRate: Int) -> Data {
-        Data(count: sampleRate * 2 * 4 / 5) // 800 ms, mono PCM16
+        // 1 s of mono PCM16: longer than the voice VAD's end-of-turn silence
+        // (850 ms), so a recorded turn ends without waiting for an idle
+        // timeout, and still one upload request at 24 kHz.
+        Data(count: sampleRate * 2)
     }
 }
 

@@ -81,7 +81,7 @@ final class OpenClawTalkRelayTests: XCTestCase {
             XCTAssertEqual(ws.sent.count, before + 2)
             let tail = try XCTUnwrap(ws.sent.last?["params"] as? [String: Any])
             let raw = try XCTUnwrap(tail["audioBase64"] as? String)
-            XCTAssertEqual(Data(base64Encoded: raw), Data(count: 38400))
+            XCTAssertEqual(Data(base64Encoded: raw), Data(count: 48000))
             relay.close()
             ws.reply(method: "talk.session.close")
         }

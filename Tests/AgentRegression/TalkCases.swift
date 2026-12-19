@@ -219,7 +219,7 @@ extension AgentRegression {
         check(!voice.hasCaptureTap && voice.captureGeneration != generation && voice.engine.running, "Release invalidates mic buffers but keeps playback")
         check(inline.sent.last?["method"] as? String == "talk.session.appendAudio", "Finish turn for provider speech detection")
         let tail = inline.sent.last?["params"] as! [String: Any]
-        check(Data(base64Encoded: tail["audioBase64"] as! String) == Data(count: 38400), "Only silence after release")
+        check(Data(base64Encoded: tail["audioBase64"] as! String) == Data(count: 48000), "Only silence after release")
         reply(inline, method: "talk.session.appendAudio")
         let flushed = inline.sent.count
         voice.beginConversation(agentID: "other", holding: true)

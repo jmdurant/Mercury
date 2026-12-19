@@ -94,7 +94,7 @@ final class VoiceTurnTests: XCTestCase {
         XCTAssertFalse(t.sending)
         XCTAssertEqual(ws.sent.count, n + 5)
         let tail = ws.sent.last?["params"] as? [String: Any]
-        XCTAssertEqual(tail?["audioBase64"] as? String, Data(count: 38400).base64EncodedString())
+        XCTAssertEqual(tail?["audioBase64"] as? String, Data(count: 48000).base64EncodedString())
         relay.close()
         ws.reply(method: "talk.session.close")
     }
