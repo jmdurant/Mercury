@@ -212,6 +212,9 @@ struct AgentVoiceControls: View {
     private var live: Bool { active && !voice.inputMode.pushToTalk }
     private var connecting: Bool { active && voice.state == .connecting }
     private var recording: Bool { active && voice.inputMode == .held }
+    /// Talk is still connecting but the mic already records (both modes), so
+    /// the controls look ready instead of waiting.
+    private var listeningEarly: Bool { connecting && !voice.sendWhenReady && (recording || voice.listeningWhileConnecting) }
     private var sending: Bool { active && voice.turn.sending }
     private var speaking: Bool { active && voice.isSpeaking }
     private var thinking: Bool { live && voice.isThinking }
@@ -226,7 +229,7 @@ struct AgentVoiceControls: View {
     private var diameter: CGFloat { compact ? 66 : 174 }
     private var color: Color {
         if cancelling || muted { return .gray }
-        if connecting || sending || thinking { return .orange }
+        if (connecting && !listeningEarly) || sending || thinking { return .orange }
         if recording { return .pink }
         if speaking { return .blue }
         return .teal
@@ -236,6 +239,7 @@ struct AgentVoiceControls: View {
         if connecting {
             if voice.sendWhenReady { return "Sending…" }
             if recording { return voice.turn.latched ? "Tap to send" : "Release to send" }
+            if listeningEarly { return "Listening…" }
             return "Connecting…"
         }
         if sending { return "Sending…" }
@@ -248,10 +252,10 @@ struct AgentVoiceControls: View {
     }
     private var hint: String {
         if cancelling { return "Slide back to keep recording" }
-        if connecting {
-            if voice.sendWhenReady { return "Sends when connected" }
-            return recording ? "Recording · Connecting" : "Wait for the microphone"
+        if connecting && !listeningEarly {
+            return voice.sendWhenReady ? "Sends when connected" : "Wait for the microphone"
         }
+        if listeningEarly && !recording { return "Live" }
         if sending { return "Microphone off" }
         if live { return muted ? "Tap to unmute" : "Live · Tap to mute" }
         if recording {

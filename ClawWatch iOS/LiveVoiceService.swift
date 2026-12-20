@@ -418,6 +418,12 @@ final class LiveVoiceService: NSObject {
     private(set) var inputMode: ConversationInput = .handsFree
     /// A push-to-talk turn finished before Talk was ready: send it once it is.
     private(set) var sendWhenReady = false
+    /// Live opened the mic while Talk is still connecting; what is said is kept
+    /// and sent first once it is ready, so the screen can show listening.
+    var listeningWhileConnecting: Bool { state == .connecting && hasCaptureTap && inputMode == .handsFree }
+    private var earlyLiveAudio = Data()
+    /// 12 s of 24 kHz PCM16, inside the relay's 15 s upload queue.
+    private static let earlyLiveLimit = 576_000
     private var releaseTimeout: DispatchWorkItem?
     var callActive: Bool { state == .connecting || state == .live }
 
@@ -443,9 +449,25 @@ final class LiveVoiceService: NSObject {
     }
 
     /// Push-to-talk records while Talk connects (the watch takes several seconds).
+    /// Both modes record while Talk connects: push-to-talk into its turn,
+    /// Live into earlyLiveAudio, so the user can start talking at once.
     private func startEarlyCapture() {
-        guard inputMode == .held, !sendWhenReady else { return }
+        guard (inputMode == .held && !sendWhenReady) || (inputMode == .handsFree && !usesPTTAudioSession) else { return }
         try? startCapture()
+    }
+
+    private func flushEarlyLiveAudio() {
+        let early = earlyLiveAudio
+        earlyLiveAudio = Data()
+        guard !early.isEmpty else { return }
+        TalkConnectTimings.shared.mark("sent \(early.count / 2) early samples")
+        var offset = 0
+        while offset < early.count {
+            let end = min(offset + 9600, early.count)
+            let chunk = early.subdata(in: offset..<end)
+            if sessionBackend == .openClaw { relay?.appendLiveAudio(chunk) } else { ws?.sendData(chunk) }
+            offset = end
+        }
     }
 
     func toggleMute() {
@@ -568,6 +590,7 @@ final class LiveVoiceService: NSObject {
         releaseTimeout = nil
         inputMode = .handsFree
         sendWhenReady = false
+        earlyLiveAudio = Data()
         if finalState == .idle { conversationAgentID = nil }
         state = finalState
         socketTimeout?.cancel(); socketTimeout = nil
@@ -717,6 +740,7 @@ final class LiveVoiceService: NSObject {
                 self.lastActivityAt = Date()
                 self.state = .live
                 self.callConnected()
+                self.flushEarlyLiveAudio()
                 #if canImport(Speech)
                 self.spokenWords.onUpdate = { [weak self] in self?.heardRevision += 1 }
                 self.spokenWords.start(sourceFormat: self.playbackFormat)
@@ -917,7 +941,9 @@ final class LiveVoiceService: NSObject {
     private func scheduleConnectChime() {
         let repeatChime = DispatchWorkItem { [weak self] in
             guard let self, self.state == .connecting else { return }
-            self.playConnectChime()
+            // The repeat fills a silent wait; while the mic records the user can
+            // already talk, so it would only play over them.
+            if !self.hasCaptureTap { self.playConnectChime() }
             self.scheduleConnectChime()
         }
         connectChimeRepeat = repeatChime
@@ -938,7 +964,7 @@ final class LiveVoiceService: NSObject {
         // State and the silence clock are shared with socket callbacks on main.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.inputMode.captures, self.captureGeneration == generation,
-                  self.state == .live || (self.state == .connecting && self.inputMode == .held) else { return }
+                  self.state == .live || self.state == .connecting else { return }
             self.turn.updateLevel(level)
             if self.inputMode == .held {
                 switch self.turn.capture(data, rms: level, sampleRate: Int(format.sampleRate)) {
@@ -959,6 +985,12 @@ final class LiveVoiceService: NSObject {
                 }
             }
             if self.localLiveEnabled && self.playingChime { return }
+            if self.state == .connecting {
+                self.earlyLiveAudio.append(data)
+                let excess = self.earlyLiveAudio.count - Self.earlyLiveLimit
+                if excess > 0 { self.earlyLiveAudio.removeFirst(excess + excess % 2) }
+                return
+            }
             if self.sessionBackend == .openClaw { self.relay?.appendLiveAudio(data) }
             else { self.ws?.sendData(data) }
         }
@@ -993,6 +1025,7 @@ final class LiveVoiceService: NSObject {
                 self.lastActivityAt = Date()
                 self.state = .live
                 self.callConnected()
+                self.flushEarlyLiveAudio()
             } catch {
                 self.fail("Voice capture failed: \(error)")
             }
