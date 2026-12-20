@@ -226,7 +226,6 @@ final class LiveVoiceService: NSObject {
     }
     private let logger = LoggerService(LiveVoiceService.self)
     // The thinking bell, repeated while Talk connects so the wait isn't silent.
-    private var connectChime: AVAudioPlayer?
     private var connectChimeRepeat: DispatchWorkItem?
 
     private var uploadFormat = AVAudioFormat(
@@ -499,8 +498,8 @@ final class LiveVoiceService: NSObject {
             self.talkCall.begin(activated: { [weak self] in
                 guard let self, self.state == .connecting, self.captureGeneration == generation else { return }
                 TalkConnectTimings.shared.mark("call active")
-                self.startEarlyCapture()
-                self.startConnectChime()
+                do { try self.startTalkAudio() }
+                catch { self.fail("Voice audio setup failed: \(error.localizedDescription)"); return }
                 self.openVoiceConnection()
             }, failed: { [weak self] reason in
                 guard let self, self.state == .connecting, self.captureGeneration == generation else { return }
@@ -521,8 +520,8 @@ final class LiveVoiceService: NSObject {
                     switch result {
                     case .success:
                         TalkConnectTimings.shared.mark("audio ready")
-                        self.startEarlyCapture()
-                        self.startConnectChime()
+                        do { try self.startTalkAudio() }
+                        catch { self.fail("Voice audio setup failed: \(error.localizedDescription)"); return }
                         self.openVoiceConnection()
                     case .failure(let error):
                         self.fail("Voice audio setup failed: \(error.localizedDescription)")
@@ -587,45 +586,6 @@ final class LiveVoiceService: NSObject {
         let node = OpenClawNodeService.shared
         if node.agents.isEmpty && node.status == .connected { node.fetchAgents() }
         #endif
-    }
-
-    /// In tap-and-send the mic is already recording, so the bell goes through
-    /// the engine's player, whose output voice processing cancels from the
-    /// recording. Hands-free has no engine running yet and uses a plain player.
-    private func startConnectChime() {
-        guard connectChimeRepeat == nil, connectChime == nil else { return }
-        playConnectChime()
-        scheduleConnectChime()
-    }
-
-    private func playConnectChime() {
-        if engine.isRunning, playerNode.engine != nil,
-           let buffer = pcmBuffer(from: TalkChime.pcm, format: playbackFormat) {
-            playerNode.scheduleBuffer(buffer, completionHandler: nil)
-            if !playerNode.isPlaying { playerNode.play() }
-            return
-        }
-        if connectChime == nil { connectChime = try? AVAudioPlayer(data: TalkChime.wav) }
-        connectChime?.volume = 0.7
-        connectChime?.currentTime = 0
-        connectChime?.play()
-    }
-
-    private func scheduleConnectChime() {
-        let repeatChime = DispatchWorkItem { [weak self] in
-            guard let self, self.state == .connecting else { return }
-            self.playConnectChime()
-            self.scheduleConnectChime()
-        }
-        connectChimeRepeat = repeatChime
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: repeatChime)
-    }
-
-    private func stopConnectChime() {
-        connectChimeRepeat?.cancel()
-        connectChimeRepeat = nil
-        connectChime?.stop()
-        connectChime = nil
     }
 
     private func detachMicrophone() {
@@ -810,15 +770,28 @@ final class LiveVoiceService: NSObject {
         try session.setActive(true)
     }
 
-    private func startCapture() throws {
-        guard !hasCaptureTap, inputMode.captures else { return }
+    /// Starts the engine (player and mic, no tap) with echo cancellation on.
+    /// Every start of Talk audio comes through here, before anything plays.
+    /// Echo cancellation (+ noise suppression / AGC) keeps the agent's own
+    /// voice out of the mic, which hands-free depends on: its mic stays open
+    /// while the agent speaks. It must be set while the engine is stopped,
+    /// so an engine somehow running without it is stopped first, and a
+    /// failure is reported instead of ignored. Push-to-talk keeps going
+    /// without it: its mic is off while the agent speaks.
+    private func startAudioEngine() throws {
         let input = engine.inputNode
-        // Echo cancellation (+ noise suppression / AGC): keeps the agent's
-        // own voice out of the mic so barge-in triggers on the user, not the
-        // speaker. Must be set before the engine starts. Full-duplex — no
-        // need for the server's CW_BARGE_IN=0 half-duplex fallback.
-        if !engine.isRunning { try? input.setVoiceProcessingEnabled(true) }
-
+        if !input.isVoiceProcessingEnabled {
+            if engine.isRunning {
+                if hasCaptureTap { detachMicrophone() }
+                engine.stop()
+            }
+            do { try input.setVoiceProcessingEnabled(true) }
+            catch { TalkConnectTimings.shared.mark("echo cancellation failed: \(error.localizedDescription)") }
+        }
+        if !input.isVoiceProcessingEnabled && inputMode == .handsFree {
+            throw NSError(domain: "ClawWatchVoice", code: 2, userInfo: [NSLocalizedDescriptionKey:
+                "Echo cancellation could not be turned on, so Live would hear itself. Use tap-and-send."])
+        }
         if playerNode.engine == nil {
             engine.attach(playerNode)
             try engine.connectNode(
@@ -827,6 +800,16 @@ final class LiveVoiceService: NSObject {
                 format: playbackFormat
             )
         }
+        guard !engine.isRunning else { return }
+        engine.prepare()
+        try engine.start()
+        try playerNode.playAudio()
+    }
+
+    private func startCapture() throws {
+        guard !hasCaptureTap, inputMode.captures else { return }
+        try startAudioEngine()
+        let input = engine.inputNode
 
         let inputFormat = input.outputFormat(forBus: 0)
         let targetFormat = uploadFormat
@@ -845,10 +828,49 @@ final class LiveVoiceService: NSObject {
             self?.sendCaptured(buffer, converter: converter, format: targetFormat, generation: generation)
         }
         hasCaptureTap = true
-        guard !engine.isRunning else { return }
-        engine.prepare()
-        try engine.start()
-        try playerNode.playAudio()
+    }
+
+    /// Talk audio is up before anything plays: engine running with echo
+    /// cancellation, then push-to-talk's early recording and the bell.
+    private func startTalkAudio() throws {
+        try startAudioEngine()
+        let session = AVAudioSession.sharedInstance()
+        let route = session.currentRoute.outputs.map(\.portType.rawValue).joined(separator: "+")
+        TalkConnectTimings.shared.mark("echo cancellation \(engine.inputNode.isVoiceProcessingEnabled ? "on" : "off"), output \(route)")
+        startEarlyCapture()
+        startConnectChime()
+    }
+
+    /// The bell goes through the engine's player, the same path as the agent's
+    /// voice: voice processing is already on (startAudioEngine runs first), so
+    /// in push-to-talk it is cancelled from the recording, and nothing else
+    /// touches the audio hardware before echo cancellation is set up.
+    private func startConnectChime() {
+        guard connectChimeRepeat == nil else { return }
+        playConnectChime()
+        scheduleConnectChime()
+    }
+
+    private func playConnectChime() {
+        guard engine.isRunning, playerNode.engine != nil,
+              let buffer = pcmBuffer(from: TalkChime.pcm, format: playbackFormat) else { return }
+        playerNode.scheduleBuffer(buffer, completionHandler: nil)
+        if !playerNode.isPlaying { playerNode.play() }
+    }
+
+    private func scheduleConnectChime() {
+        let repeatChime = DispatchWorkItem { [weak self] in
+            guard let self, self.state == .connecting else { return }
+            self.playConnectChime()
+            self.scheduleConnectChime()
+        }
+        connectChimeRepeat = repeatChime
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: repeatChime)
+    }
+
+    private func stopConnectChime() {
+        connectChimeRepeat?.cancel()
+        connectChimeRepeat = nil
     }
 
     private func sendCaptured(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter,
@@ -1173,48 +1195,6 @@ enum TalkChime {
         for sample in pcm { withUnsafeBytes(of: sample.littleEndian) { data.append(contentsOf: $0) } }
         return data
     }()
-}
-
-/// When each step of starting Talk happened, for the last five sessions.
-/// device.info and device.status carry it, so a slow "Connecting" can be read
-/// from the gateway instead of guessed at. Step names and offsets only.
-final class TalkConnectTimings {
-    static let shared = TalkConnectTimings()
-    private let lock = NSLock()
-    private var sessions: [(started: Foundation.Date, steps: [String])] = []
-    private var current: Foundation.Date?
-
-    func begin(_ kind: String, _ input: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        let now = Foundation.Date()
-        current = now
-        sessions.append((now, ["start \(kind) \(input)"]))
-        if sessions.count > 5 { sessions.removeFirst(sessions.count - 5) }
-    }
-
-    func mark(_ step: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let started = current, !sessions.isEmpty, sessions[sessions.count - 1].steps.count < 24 else { return }
-        let ms = Int(Foundation.Date().timeIntervalSince(started) * 1000)
-        sessions[sessions.count - 1].steps.append("\(step) +\(ms)ms")
-    }
-
-    /// Records the outcome once; later calls (teardown after ready) are ignored.
-    func finish(_ outcome: String) {
-        mark(outcome)
-        lock.lock()
-        current = nil
-        lock.unlock()
-    }
-
-    func snapshot() -> [[String: Any]] {
-        lock.lock()
-        defer { lock.unlock() }
-        let iso = ISO8601DateFormatter()
-        return sessions.map { ["started": iso.string(from: $0.started), "steps": $0.steps] }
-    }
 }
 
 #if canImport(Speech)

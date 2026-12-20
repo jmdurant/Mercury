@@ -137,6 +137,8 @@ final class VoiceHarness {
         engine.running = true
         if failCapture { throw TestError.capture }
     }
+    func startTalkAudio() throws { startEarlyCapture() }
+    func stopConnectChime() {}
     func playIncoming(_ data: Data) { scheduledAudio += 1 }
     func completePlayback() { playedAudio = scheduledAudio; acknowledgePlayedMarks() }
 """ + lifecycle + ptt + transport + relay + playback + "\n}\n"
@@ -172,6 +174,7 @@ enum StatusDataService {
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawChat.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawTalkRelay.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/VoiceTurn.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/TalkConnectTimings.swift",
         HERE / "Fixtures.swift", HERE / "Cases.swift", HERE / "TalkCases.swift", *generated,
     ], executable)
     subprocess.run([str(executable)], check=True, timeout=45)

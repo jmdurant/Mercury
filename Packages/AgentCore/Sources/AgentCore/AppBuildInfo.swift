@@ -11,7 +11,7 @@
 import Foundation
 
 public enum AppBuildInfo {
-    public static let sourceStamp = "2026-12-19.8 talk-connect-chime"
+    public static let sourceStamp = "2026-12-19.9 live-echo-cancel"
 
     public static func line(bundle: Bundle = .main) -> String {
         let info = bundle.infoDictionary
