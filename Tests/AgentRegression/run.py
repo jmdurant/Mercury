@@ -200,6 +200,7 @@ enum StatusDataService {
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawChat.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawTalkRelay.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/VoiceTurn.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/TalkStartup.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/LocalLiveInput.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/TalkConnectTimings.swift",
         HERE / "Fixtures.swift", HERE / "Cases.swift", HERE / "TalkCases.swift", *generated,

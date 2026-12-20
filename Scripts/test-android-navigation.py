@@ -1,4 +1,4 @@
-"""Smoke test a signed-out AgentOnDemand debug install on a dedicated emulator."""
+"""Smoke test a signed-out AgentOnDemand install on a dedicated emulator."""
 import argparse
 import base64
 import json
@@ -90,6 +90,8 @@ def gateway_test(nodes):
     node_logins = []
     sessions = []
     frames = []
+    allow_ready = threading.Event()
+    played = threading.Event()
     closed = threading.Event()
     received_info = threading.Event()
     node_sockets = []
@@ -144,6 +146,10 @@ def gateway_test(nodes):
                     assert params["sessionId"] == "fixture-voice"
                     frames.append(len(base64.b64decode(params["audioBase64"])))
                     payload = {}
+                elif method == "talk.session.acknowledgeMark":
+                    assert params["markName"] == "fixture-playback" and not played.is_set()
+                    played.set()
+                    payload = {}
                 elif method == "talk.session.close":
                     closed.set()
                     payload = {}
@@ -167,8 +173,18 @@ def gateway_test(nodes):
                     request = dict(id="device-check", nodeId="test-node", command="device.info")
                     ws.send(json.dumps(dict(type="event", event="node.invoke.request", payload=request)))
                 if method == "talk.session.create":
+                    # Keep the socket up but the relay unready until the test releases it.
+                    assert allow_ready.wait(20), "Voice test never released the handshake"
                     ws.send(json.dumps(dict(type="event", event="talk.event",
                                             payload=dict(type="ready", relaySessionId="fixture-voice"))))
+                if method == "talk.session.appendAudio" and len(frames) == 1:
+                    # Include one reply to check that the chime doesn't consume agent marks.
+                    for event in [dict(type="transcript", role="assistant", text="Voice reply. Second sentence."),
+                                  dict(type="audio", audioBase64=base64.b64encode(bytes(9600)).decode()),
+                                  dict(type="mark", markName="fixture-playback")]:
+                        ws.send(json.dumps(dict(type="event", event="talk.event",
+                                                payload=dict(relaySessionId="fixture-voice",
+                                                             talkEvent=dict(turnId="test-reply"), **event))))
                 if method == "chat.send":
                     history.append(dict(role="assistant", content="Reply received"))
                     event = dict(state="final", runId=payload["runId"], sessionKey=key, message=history[-1])
@@ -177,6 +193,12 @@ def gateway_test(nodes):
             pass  # Force-stopping the app interrupts the gateway socket.
 
     def exercise_voice(nodes):
+        def wait_for_audio(condition):
+            deadline = time.monotonic() + 4
+            while not condition() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert condition(), ("Missing audio after ready", frames[-10:])
+
         def assert_silent():
             time.sleep(0.4)
             count = len(frames)
@@ -207,9 +229,16 @@ def gateway_test(nodes):
         nodes = tap(nodes, automatic + " ✓")
         assert find(nodes, automatic) is not None
         nodes = tap(reveal(nodes, "Live"), "Live")
-        assert find(nodes, "Listening…") is not None and frames, (
-            "Live should capture audio", len(frames), [n.get("text") for n in nodes if n.get("text")])
+        assert find(nodes, "Listening…") is not None and len(sessions) == 1 and not frames, (
+            "Live should listen before ready", len(frames), [n.get("text") for n in nodes if n.get("text")])
         assert b"AgentVoiceService" in shell("dumpsys", "activity", "services", package)
+        allow_ready.set()
+        wait_for_audio(lambda: sum(frames) >= 48000)
+        assert frames[0] == 9600, ("Expected buffered Live audio before new 40 ms frames", frames[:5])
+        assert played.wait(4), "Missing acknowledgement after agent playback"
+        nodes = screen()
+        if not args.wear:
+            assert find(nodes, "Voice reply.") is not None and find(nodes, "Second sentence.") is not None
         shell("input", "tap", *mic(nodes, "Listening…"))
         nodes = screen()
         assert find(nodes, "Muted") is not None
@@ -219,16 +248,42 @@ def gateway_test(nodes):
         assert find(nodes, "Listening…") is not None
         nodes = tap(reveal(nodes, "End Live"), "End Live")
         assert closed.wait(3)
+        allow_ready.clear()
+        count = len(frames)
+        nodes = tap(reveal(nodes, "Live"), "Live")
+        shell("input", "tap", *mic(nodes, "Listening…"))
+        nodes = screen()
+        assert find(nodes, "Muted") is not None and len(sessions) == 2
+        allow_ready.set()
+        assert_silent()
+        nodes = tap(reveal(nodes, "End Live"), "End Live")
+        assert closed.wait(3) and len(frames) == count, "Muted startup audio leaked to the gateway"
+        print("PASS early Live audio, playback mark and mute during connection")
+        allow_ready.clear()
+        point = mic(nodes, "Tap or hold to talk")
+        shell("input", "swipe", *point, *point, 1600)
+        nodes = screen()
+        assert find(nodes, "Sending…") is not None and len(sessions) == 3
+        nodes = tap(nodes, "Cancel")
+        allow_ready.set()
+        assert find(nodes, "Tap or hold to talk") is not None
+        time.sleep(0.5)
+        assert len(frames) == count, "Cancelled turn reached the gateway"
+        allow_ready.clear()
         for attempt in range(2):
             point = mic(nodes, "Tap or hold to talk")
             count = len(frames)
             shell("input", "swipe", *point, *point, 1600)
             nodes = screen()
-            assert len(frames) > count, (
-                attempt, len(sessions), len(frames) - count, [n.get("text") for n in nodes if n.get("text")])
-            assert frames[-1] == 38400
+            if attempt == 0:
+                assert find(nodes, "Sending…") is not None and len(frames) == count
+                allow_ready.set()
+                nodes = screen()
+            wait_for_audio(lambda: len(frames) > count and frames[-1] == 48000)
             assert_silent()
-        assert len(sessions) == 2, "Second hold should reuse the relay"
+            assert len(frames[count:]) == 2, ("Expected one short recording and one second of silence", frames[count:])
+        assert len(sessions) == 4, "Second hold should reuse the relay"
+        print("PASS cancelled queued turn discarded and early release sent once")
         count = len(frames)
         shell("input", "tap", *mic(nodes, "Tap or hold to talk"))
         nodes = screen()
@@ -237,7 +292,7 @@ def gateway_test(nodes):
             [(n.get("text"), n.get("content-desc"), n.get("bounds")) for n in nodes if n.get("text") or n.get("content-desc")])
         shell("input", "tap", *mic(nodes, "Tap to send"))
         nodes = screen()
-        assert len(frames) > count and frames[-1] == 38400, ("Tap should send", len(frames) - count)
+        assert len(frames) > count and frames[-1] == 48000, ("Tap should send", len(frames) - count)
         nodes = tap(reveal(nodes, "End session"), "End session")
         assert closed.wait(3)
         if not args.wear:

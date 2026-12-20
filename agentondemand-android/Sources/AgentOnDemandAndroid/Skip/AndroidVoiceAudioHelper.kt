@@ -12,6 +12,7 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -114,6 +115,14 @@ object AndroidVoiceAudioHelper {
             }
 
             track = outTrack
+            // A short reply after a gap can sit below the default 250 ms restart
+            // threshold forever. Keep the queue capacity, but let the first packet
+            // start playback. Older Android releases use the effective buffer size.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                outTrack.setStartThresholdInFrames(1)
+            } else {
+                outTrack.setBufferSizeInFrames(minPlayBuf / 2)
+            }
             playbackExecutor.execute { writtenFrames = 0 }
             val currentGen = generation.incrementAndGet()
             fun interrupt(message: String) {

@@ -421,23 +421,21 @@ struct AgentVoiceControls: View {
     private var mine: Bool { voice.conversationAgentID == agentID }
     private var active: Bool { mine && voice.callActive }
     private var live: Bool { active && !voice.inputMode.pushToTalk }
-    private var connecting: Bool { active && voice.voiceState == .connecting }
     private var recording: Bool { active && voice.inputMode == .held }
-    private var sending: Bool { active && voice.turnState.sending }
+    private var sending: Bool { active && (voice.sendWhenReady || voice.turnState.sending) }
     private var speaking: Bool { active && voice.isAgentSpeaking }
     private var muted: Bool { live && voice.inputMode == .muted }
     private var compact: Bool { voice.isWatch }
     private var diameter: CGFloat { compact ? 62 : 160 }
     private var color: Color {
         if cancelling || muted { return .gray }
-        if connecting || sending || (live && voice.isThinking) { return .orange }
+        if sending || (live && voice.isThinking) { return .orange }
         if recording { return .pink }
         if speaking { return .blue }
         return .teal
     }
     private var headline: String {
         if cancelling { return "Release to cancel" }
-        if connecting { return recording && !voice.turnState.latched ? "Keep holding…" : "Connecting…" }
         if sending { return "Sending…" }
         if recording { return voice.turnState.latched ? "Tap to send" : "Release to send" }
         if muted { return "Muted" }
@@ -448,7 +446,7 @@ struct AgentVoiceControls: View {
     }
     private var hint: String {
         if cancelling { return "Slide back to keep recording" }
-        if connecting { return "Wait for the microphone" }
+        if voice.sendWhenReady { return "Sends when connected" }
         if sending { return "Microphone off" }
         if live { return muted ? "Tap to unmute" : "Live · Tap to mute" }
         if recording {
@@ -470,7 +468,7 @@ struct AgentVoiceControls: View {
                 microphone
                 Text(headline).font(compact ? .headline : .title2.bold()).lineLimit(1)
                 if compact {
-                    if recording { Text(hint).font(.caption2).foregroundStyle(.secondary) }
+                    if recording || voice.sendWhenReady { Text(hint).font(.caption2).foregroundStyle(.secondary) }
                 } else {
                     Text(hint).font(.subheadline).foregroundStyle(.secondary)
                         .lineLimit(2).frame(height: 44, alignment: .top)
@@ -544,7 +542,7 @@ struct AgentVoiceControls: View {
     @ViewBuilder private var actions: some View {
         if live {
             Button("End Live") { voice.stopVoice() }.buttonStyle(.borderedProminent).tint(.red)
-        } else if recording {
+        } else if recording || voice.sendWhenReady {
             Button("Cancel") { cancelPress() }.buttonStyle(.bordered)
         } else {
             HStack(spacing: 6) {
@@ -589,7 +587,7 @@ struct AgentVoiceControls: View {
     private func cancelPress() {
         pressedAt = nil
         cancelling = false
-        if recording { voice.stopVoice() }
+        if recording || (mine && voice.sendWhenReady) { voice.stopVoice() }
     }
 }
 

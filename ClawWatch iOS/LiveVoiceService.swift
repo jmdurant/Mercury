@@ -421,9 +421,7 @@ final class LiveVoiceService: NSObject {
     /// Live opened the mic while Talk is still connecting; what is said is kept
     /// and sent first once it is ready, so the screen can show listening.
     var listeningWhileConnecting: Bool { state == .connecting && hasCaptureTap && inputMode == .handsFree }
-    private var earlyLiveAudio = Data()
-    /// 12 s of 24 kHz PCM16, inside the relay's 15 s upload queue.
-    private static let earlyLiveLimit = 576_000
+    private var earlyLiveAudio = EarlyLiveAudio()
     private var releaseTimeout: DispatchWorkItem?
     var callActive: Bool { state == .connecting || state == .live }
 
@@ -457,22 +455,13 @@ final class LiveVoiceService: NSObject {
 
     private func bufferEarlyLiveAudio(_ data: Data) {
         earlyLiveAudio.append(data)
-        let excess = earlyLiveAudio.count - Self.earlyLiveLimit
-        if excess > 0 { earlyLiveAudio.removeFirst(excess + excess % 2) }
     }
 
     private func flushEarlyLiveAudio() {
-        let early = earlyLiveAudio
-        earlyLiveAudio = Data()
-        guard !early.isEmpty else { return }
-        TalkConnectTimings.shared.mark("sent \(early.count / 2) early samples")
-        // Trimming the oldest samples can leave Data with a nonzero startIndex.
-        var offset = early.startIndex
-        while offset < early.endIndex {
-            let end = min(offset + 9600, early.endIndex)
-            let chunk = early.subdata(in: offset..<end)
+        guard earlyLiveAudio.sampleCount > 0 else { return }
+        TalkConnectTimings.shared.mark("sent \(earlyLiveAudio.sampleCount) early samples")
+        for chunk in earlyLiveAudio.takeChunks() {
             if sessionBackend == .openClaw { relay?.appendLiveAudio(chunk) } else { ws?.sendData(chunk) }
-            offset = end
         }
     }
 
@@ -596,7 +585,7 @@ final class LiveVoiceService: NSObject {
         releaseTimeout = nil
         inputMode = .handsFree
         sendWhenReady = false
-        earlyLiveAudio = Data()
+        earlyLiveAudio = EarlyLiveAudio()
         if finalState == .idle { conversationAgentID = nil }
         state = finalState
         socketTimeout?.cancel(); socketTimeout = nil
@@ -1255,44 +1244,6 @@ final class WatchTalkCall: NSObject, CXProviderDelegate {
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {}
 }
 #endif
-
-
-/// The four-note bell the voice server plays while the agent thinks (rc-voice
-/// thinkingChime), made here so it can play before Talk is connected.
-enum TalkChime {
-    /// Raw PCM16 mono at 24 kHz, the Talk playback format.
-    static var pcm: Data { wav.subdata(in: 44..<wav.count) }
-
-    static let wav: Data = {
-        let rate = 24_000
-        let notes: [Double] = [784, 988, 1175, 1568]
-        let noteSamples = Int((Double(rate) * 0.085).rounded())
-        let gapSamples = Int((Double(rate) * 0.025).rounded())
-        var pcm: [Int16] = []
-        pcm.reserveCapacity((noteSamples + gapSamples) * notes.count)
-        for freq in notes {
-            for i in 0..<noteSamples {
-                let t = Double(i) / Double(rate)
-                // fast attack, gentle decay; a quiet octave overtone for a bell tone
-                let envelope = min(1, Double(i) / (Double(rate) * 0.006)) * exp(-Double(i) / (Double(noteSamples) * 0.45))
-                let tone = sin(2 * Double.pi * freq * t) + 0.25 * sin(4 * Double.pi * freq * t)
-                pcm.append(Int16((tone * envelope * 0.16 * 32767).rounded()))
-            }
-            pcm.append(contentsOf: repeatElement(Int16(0), count: gapSamples))
-        }
-        var data = Data()
-        func append32(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
-        func append16(_ value: UInt16) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
-        let byteCount = UInt32(pcm.count * 2)
-        data.append(contentsOf: Array("RIFF".utf8)); append32(36 + byteCount)
-        data.append(contentsOf: Array("WAVE".utf8))
-        data.append(contentsOf: Array("fmt ".utf8)); append32(16); append16(1); append16(1)
-        append32(UInt32(rate)); append32(UInt32(rate * 2)); append16(2); append16(16)
-        data.append(contentsOf: Array("data".utf8)); append32(byteCount)
-        for sample in pcm { withUnsafeBytes(of: sample.littleEndian) { data.append(contentsOf: $0) } }
-        return data
-    }()
-}
 
 #if canImport(Speech)
 import Speech

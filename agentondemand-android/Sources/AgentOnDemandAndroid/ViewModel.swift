@@ -1621,11 +1621,16 @@ final class AppViewModel {
 
     private(set) var conversationAgentID: String?
     private(set) var inputMode: ConversationInput = .handsFree
+    @ObservationIgnored private var voiceGeneration = UUID()
+    @ObservationIgnored private var earlyLiveAudio = EarlyLiveAudio()
+    @ObservationIgnored private var chimeRepeat: DispatchWorkItem?
+    @ObservationIgnored private var playingChime = false
     private var releaseTimeout: DispatchWorkItem?
+    var sendWhenReady: Bool { voiceState == .connecting && inputMode == .released }
     var callActive: Bool { voiceState == .live || voiceState == .connecting }
 
     func beginConversation(agentID: String, holding: Bool) {
-        guard !turn.sending else { return }
+        guard !turn.sending, !sendWhenReady else { return }
         if callActive {
             guard conversationAgentID == agentID, inputMode == .released else { return }
             setInput(holding ? .held : .handsFree)
@@ -1636,8 +1641,7 @@ final class AppViewModel {
 
     func releaseHold() {
         guard inputMode == .held else { return }
-        if voiceState == .connecting { stopVoice() }
-        else if voiceState == .live { setInput(.released) }
+        setInput(.released)
     }
 
     func toggleMute() {
@@ -1646,7 +1650,7 @@ final class AppViewModel {
     }
 
     private func setInput(_ mode: ConversationInput) {
-        guard voiceState == .live, inputMode != mode else { return }
+        guard callActive, inputMode != mode else { return }
         releaseTimeout?.cancel()
         releaseTimeout = nil
         inputMode = mode
@@ -1656,13 +1660,20 @@ final class AppViewModel {
         lastVoiceActivityAt = Date()
         let error = PlatformAudio.setCapture(mode.captures)
         guard error.isEmpty else { failVoice(error); return }
-        if !mode.captures {
-            if mode == .released {
-                turn.submit(to: voiceRelay) { customVoiceWS?.sendData($0) }
-            } else if let voiceRelay { voiceRelay.finishInputTurn() }
-            else { customVoiceWS?.sendData(ConversationInput.silence(sampleRate: 16000)) }
-            if mode == .released && voiceState == .live { expireReleasedCall() }
+        guard !mode.captures else { return }
+        if voiceState == .connecting {
+            // A released turn stays in VoiceTurn until ready. Muting discards unsent Live audio.
+            if mode == .muted { earlyLiveAudio = EarlyLiveAudio(sampleRate: voiceRelay == nil ? 16000 : 24000) }
+            return
         }
+        if mode == .released { submitTurn() }
+        else if let voiceRelay { voiceRelay.finishInputTurn() }
+        else { customVoiceWS?.sendData(ConversationInput.silence(sampleRate: 16000)) }
+    }
+
+    private func submitTurn() {
+        turn.submit(to: voiceRelay) { customVoiceWS?.sendData($0) }
+        if voiceState == .live { expireReleasedCall() }
     }
 
     private func expireReleasedCall() {
@@ -1703,6 +1714,11 @@ final class AppViewModel {
     }
 
     private func endVoice() {
+        voiceGeneration = UUID()
+        chimeRepeat?.cancel()
+        chimeRepeat = nil
+        playingChime = false
+        earlyLiveAudio = EarlyLiveAudio()
         turn.reset()
         inputMode = .handsFree
         releaseTimeout?.cancel()
@@ -1763,35 +1779,8 @@ final class AppViewModel {
         relay.onReady = { [weak self, weak relay] contract in
             Task { @MainActor in
                 guard let self, let relay, self.voiceRelay === relay, self.voiceState == .connecting else { return }
-                let err = PlatformAudio.start(
-                    inputRate: Int(contract.inputRate),
-                    outputRate: Int(contract.outputRate),
-                    onCaptured: { [weak self, weak relay] b64, rms in
-                        Task { @MainActor in
-                            guard let self, let relay, self.voiceRelay === relay else { return }
-                            self.handleCapturedAudio(base64: b64, rms: rms, isTalk: true)
-                        }
-                    },
-                    onPlaybackDone: { [weak self, weak relay] seq in
-                        Task { @MainActor in
-                            guard let self, let relay, self.voiceRelay === relay else { return }
-                            self.handlePlaybackDone(sequence: seq)
-                        }
-                    },
-                    onInterrupted: { [weak self, weak relay] message in
-                        Task { @MainActor in
-                            guard let self, let relay, self.voiceRelay === relay else { return }
-                            self.failVoice(message)
-                        }
-                    }
-                )
-                if !err.isEmpty {
-                    self.failVoice(err)
-                    return
-                }
                 self.activeVoiceModel = contract.model
-                self.lastVoiceActivityAt = Date()
-                self.voiceState = .live
+                self.voiceConnected()
             }
         }
         relay.onAudio = { [weak self, weak relay] data in
@@ -1807,6 +1796,7 @@ final class AppViewModel {
         relay.onClear = { [weak self, weak relay] in
             Task { @MainActor in
                 guard let self, let relay, self.voiceRelay === relay else { return }
+                self.playingChime = false
                 PlatformAudio.clearPlayback()
                 self.playedAudio = self.scheduledAudio
                 for mark in self.playbackMarks { relay.acknowledgeMark(mark.name) }
@@ -1853,6 +1843,7 @@ final class AppViewModel {
                 else { self.stopVoice() }
             }
         }
+        guard startVoiceAudio(isTalk: true) else { return }
         relay.start { client in
             client.connect(url: url, headers: url.scheme == "wss" ? cfHeaders : [])
         }
@@ -1885,28 +1876,7 @@ final class AppViewModel {
             Task { @MainActor in
                 guard let self, let client, self.customVoiceWS === client, self.voiceState == .connecting else { return }
                 self.voiceTimeoutWork?.cancel(); self.voiceTimeoutWork = nil
-                let err = PlatformAudio.start(
-                    inputRate: 16000,
-                    outputRate: 24000,
-                    onCaptured: { [weak self, weak client] b64, rms in
-                        Task { @MainActor in
-                            guard let self, let client, self.customVoiceWS === client else { return }
-                            self.handleCapturedAudio(base64: b64, rms: rms, isTalk: false)
-                        }
-                    },
-                    onPlaybackDone: { [weak self] seq in
-                        Task { @MainActor in self?.handlePlaybackDone(sequence: seq) }
-                    },
-                    onInterrupted: { [weak self, weak client] message in
-                        Task { @MainActor in
-                            guard let self, let client, self.customVoiceWS === client else { return }
-                            self.failVoice(message)
-                        }
-                    }
-                )
-                if !err.isEmpty { self.failVoice(err); return }
-                self.lastVoiceActivityAt = Date()
-                self.voiceState = .live
+                self.voiceConnected()
             }
         }
         client.onData = { [weak self, weak client] data in
@@ -1930,22 +1900,89 @@ final class AppViewModel {
                 self.failVoice("Custom voice connection timed out")
             }
         }
+        guard startVoiceAudio(isTalk: false) else { return }
         voiceTimeoutWork = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: timeout)
         client.connect(url: url, headers: url.scheme == "wss" ? cfHeaders : [])
     }
 
-    private func handleCapturedAudio(base64: String, rms: Double, isTalk: Bool) {
-        guard voiceState == .live, inputMode.captures,
+    /// The relay only accepts 24 kHz PCM16. The custom socket takes 16 kHz input.
+    /// Open the mic once, before the handshake, and keep it open across readiness.
+    private func startVoiceAudio(isTalk: Bool) -> Bool {
+        let generation = voiceGeneration
+        let inputRate = isTalk ? 24000 : 16000
+        earlyLiveAudio = EarlyLiveAudio(sampleRate: inputRate)
+        let error = PlatformAudio.start(
+            inputRate: inputRate, outputRate: 24000,
+            onCaptured: { [weak self] b64, rms in
+                Task { @MainActor in
+                    guard let self, self.voiceGeneration == generation else { return }
+                    self.handleCapturedAudio(base64: b64, rms: rms, sampleRate: inputRate)
+                }
+            },
+            onPlaybackDone: { [weak self] seq in
+                Task { @MainActor in
+                    guard let self, self.voiceGeneration == generation else { return }
+                    self.handlePlaybackDone(sequence: seq)
+                }
+            },
+            onInterrupted: { [weak self] message in
+                Task { @MainActor in
+                    guard let self, self.voiceGeneration == generation else { return }
+                    self.failVoice(message)
+                }
+            }
+        )
+        guard error.isEmpty else { failVoice(error); return false }
+        playConnectChime()
+        return true
+    }
+
+    private func playConnectChime() {
+        if chimeRepeat == nil || !inputMode.captures {
+            // Sequence zero is local playback. Agent audio and marks start at one.
+            playingChime = true
+            PlatformAudio.playBase64(TalkChime.pcm.base64EncodedString(), sequence: 0)
+        }
+        let generation = voiceGeneration
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self, self.voiceGeneration == generation, self.voiceState == .connecting else { return }
+                self.playConnectChime()
+            }
+        }
+        chimeRepeat = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
+    }
+
+    private func voiceConnected() {
+        chimeRepeat?.cancel()
+        chimeRepeat = nil
+        lastVoiceActivityAt = Date()
+        voiceState = .live
+        if inputMode == .released { submitTurn() }
+        else if inputMode == .handsFree {
+            for chunk in earlyLiveAudio.takeChunks() { sendLiveAudio(chunk) }
+        }
+    }
+
+    private func handleCapturedAudio(base64: String, rms: Double, sampleRate: Int) {
+        guard callActive, inputMode.captures,
               let data = Data(base64Encoded: base64), !data.isEmpty else { return }
         turn.updateLevel(rms)
         if inputMode == .held {
-            switch turn.capture(data, rms: rms, sampleRate: isTalk ? 24000 : 16000) {
+            switch turn.capture(data, rms: rms, sampleRate: sampleRate) {
             case .keepListening: break
             case .send: releaseHold()
             case .tooLong: failVoice("Recording reached one minute. Try a shorter message.")
             case .noSpeech: failVoice("No speech detected. Tap to try again.")
             }
+            return
+        }
+        // Keep the local Live voice detector from opening a turn on our own bell.
+        if playingChime && voiceRelay != nil && talkModel == .local && filterLocalLive { return }
+        if voiceState == .connecting {
+            earlyLiveAudio.append(data)
             return
         }
         if autoStopOnSilence {
@@ -1956,14 +1993,16 @@ final class AppViewModel {
                 return
             }
         }
-        if isTalk {
-            voiceRelay?.appendLiveAudio(data)
-        } else {
-            customVoiceWS?.sendData(data)
-        }
+        sendLiveAudio(data)
+    }
+
+    private func sendLiveAudio(_ data: Data) {
+        if let voiceRelay { voiceRelay.appendLiveAudio(data) }
+        else { customVoiceWS?.sendData(data) }
     }
 
     private func handlePlaybackDone(sequence: Int) {
+        if sequence == 0 { playingChime = false; return }
         playedAudio = max(playedAudio, sequence)
         for played in pendingAudibleSeconds.keys.filter({ $0 <= sequence }) {
             spokenSeconds += pendingAudibleSeconds.removeValue(forKey: played) ?? 0
