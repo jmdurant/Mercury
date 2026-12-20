@@ -98,6 +98,12 @@ final class LiveVoiceService: NSObject {
     var userTranscript: String = ""
     var assistantTranscript: String = ""
     var isSpeaking = false
+    private(set) var isThinking = false
+    private var localLiveEnabled = false
+    var filterLocalLive: Bool {
+        get { _ = preferencesRevision; return syncedString("filterLocalLive") != "off" }
+        set { setSynced(newValue ? "on" : "off", key: "filterLocalLive") }
+    }
     /// Seconds of audible reply played this turn; paces the transcript when no word timings exist.
     private var spokenSeconds = 0.0
     private var heardRevision = 0
@@ -227,6 +233,9 @@ final class LiveVoiceService: NSObject {
     private let logger = LoggerService(LiveVoiceService.self)
     // The thinking bell, repeated while Talk connects so the wait isn't silent.
     private var connectChimeRepeat: DispatchWorkItem?
+    private var chimeGeneration = UUID()
+    private var playingChime = false
+    private var recoveringAudio = false
 
     private var uploadFormat = AVAudioFormat(
         commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
@@ -449,6 +458,8 @@ final class LiveVoiceService: NSObject {
         releaseTimeout?.cancel()
         releaseTimeout = nil
         inputMode = mode
+        relay?.setLocalLive(localLiveEnabled && mode == .handsFree)
+        if mode == .handsFree && isSpeaking { relay?.playbackResumed() }
         if !mode.captures { turn.updateLevel(0) }
         lastActivityAt = Date()
         if mode.captures {
@@ -548,6 +559,9 @@ final class LiveVoiceService: NSObject {
 
     private func tearDown(finalState: State) {
         stopConnectChime()
+        stopObservingAudioChanges()
+        localLiveEnabled = false
+        isThinking = false
         TalkConnectTimings.shared.finish(finalState == .idle ? "stopped" : "ended")
         turn.reset()
         releaseTimeout?.cancel()
@@ -674,6 +688,7 @@ final class LiveVoiceService: NSObject {
         let credential = node.voiceCredential()
         let gatewayIdentity = node.voiceGatewayIdentity
         let selectedModel = talkModel
+        localLiveEnabled = selectedModel == .local && filterLocalLive && !usesPTTAudioSession
         let connection = OpenClawTalkRelay(agentId: activeAgentId, model: selectedModel.modelID,
                                            provider: selectedModel.provider,
                                            inConversation: conversationAgentID != nil) { nonce in
@@ -682,6 +697,12 @@ final class LiveVoiceService: NSObject {
                                                scopes: selectedModel.scopes)
         }
         relay = connection
+        connection.setLocalLive(localLiveEnabled && inputMode == .handsFree)
+        connection.onThinking = { [weak self, weak connection] active in
+            guard let self, let connection, self.relay === connection else { return }
+            self.isThinking = active
+            self.lastActivityAt = Date()
+        }
         connection.onAuthenticated = { token in
             TalkConnectTimings.shared.mark("gateway authenticated")
             node.saveVoiceToken(token, gatewayIdentity: gatewayIdentity)
@@ -839,6 +860,33 @@ final class LiveVoiceService: NSObject {
         TalkConnectTimings.shared.mark("echo cancellation \(engine.inputNode.isVoiceProcessingEnabled ? "on" : "off"), output \(route)")
         startEarlyCapture()
         startConnectChime()
+        if sessionBackend == .openClaw && talkModel == .local && filterLocalLive && !usesPTTAudioSession {
+            NotificationCenter.default.addObserver(self, selector: #selector(audioConfigurationChanged),
+                name: .AVAudioEngineConfigurationChange, object: engine)
+        }
+    }
+
+    private func stopObservingAudioChanges() {
+        NotificationCenter.default.removeObserver(self, name: .AVAudioEngineConfigurationChange, object: engine)
+    }
+
+    @objc private func audioConfigurationChanged(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.callActive, self.localLiveEnabled, self.inputMode == .handsFree, !self.engine.isRunning,
+                  !self.recoveringAudio else { return }
+            self.recoveringAudio = true
+            defer { self.recoveringAudio = false }
+            self.stopConnectChime()
+            self.detachMicrophone()
+            self.clearPlayback()
+            self.relay?.playbackDrained()
+            do {
+                try self.startAudioEngine()
+                if self.state == .live { try self.startCapture() }
+            } catch {
+                self.fail("Audio route changed. Try Talk again. \(error.localizedDescription)")
+            }
+        }
     }
 
     /// The bell goes through the engine's player, the same path as the agent's
@@ -854,7 +902,15 @@ final class LiveVoiceService: NSObject {
     private func playConnectChime() {
         guard engine.isRunning, playerNode.engine != nil,
               let buffer = pcmBuffer(from: TalkChime.pcm, format: playbackFormat) else { return }
-        playerNode.scheduleBuffer(buffer, completionHandler: nil)
+        let id = UUID()
+        chimeGeneration = id
+        playingChime = true
+        playerNode.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, self.chimeGeneration == id else { return }
+                self.playingChime = false
+            }
+        }
         if !playerNode.isPlaying { playerNode.play() }
     }
 
@@ -896,13 +952,14 @@ final class LiveVoiceService: NSObject {
             if self.autoStopOnSilence {
                 if isSpeaking {
                     self.lastActivityAt = Date()
-                } else if !self.isSpeaking, Date().timeIntervalSince(self.lastActivityAt) > self.silenceTimeout {
+                } else if !self.isSpeaking, !self.isThinking, Date().timeIntervalSince(self.lastActivityAt) > self.silenceTimeout {
                     self.logger.log("Auto-stopping: \(Int(self.silenceTimeout))s of silence")
                     self.stop()
                     return
                 }
             }
-            if self.sessionBackend == .openClaw { self.relay?.appendAudio(data) }
+            if self.localLiveEnabled && self.playingChime { return }
+            if self.sessionBackend == .openClaw { self.relay?.appendLiveAudio(data) }
             else { self.ws?.sendData(data) }
         }
     }
@@ -996,6 +1053,7 @@ final class LiveVoiceService: NSObject {
     }
 
     private func acknowledgePlayedMarks() {
+        if playedAudio >= scheduledAudio { relay?.playbackDrained() }
         let marks = playbackMarks.filter { $0.after <= playedAudio }
         playbackMarks.removeAll { $0.after <= playedAudio }
         for mark in marks { relay?.acknowledgeMark(mark.name) }
@@ -1007,6 +1065,8 @@ final class LiveVoiceService: NSObject {
     }
 
     private func resetPlayback() {
+        chimeGeneration = UUID()
+        playingChime = false
         playbackGeneration = UUID()
         queuedAudioBytes = 0; scheduledAudio = 0; playedAudio = 0
         queuedAudibleBuffers = 0

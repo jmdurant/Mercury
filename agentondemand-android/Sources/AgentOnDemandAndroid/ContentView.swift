@@ -277,6 +277,10 @@ struct SettingsTab: View {
                         Text(model.talkModel.explanation)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if model.talkModel == .local {
+                            Toggle("Filter Live mic", isOn: $model.filterLocalLive)
+                                .disabled(model.callActive)
+                        }
                     }
 
                     Toggle("End Live when quiet", isOn: $model.autoStopOnSilence)
@@ -426,7 +430,7 @@ struct AgentVoiceControls: View {
     private var diameter: CGFloat { compact ? 62 : 160 }
     private var color: Color {
         if cancelling || muted { return .gray }
-        if connecting || sending { return .orange }
+        if connecting || sending || (live && voice.isThinking) { return .orange }
         if recording { return .pink }
         if speaking { return .blue }
         return .teal
@@ -437,6 +441,7 @@ struct AgentVoiceControls: View {
         if sending { return "Sending…" }
         if recording { return voice.turnState.latched ? "Tap to send" : "Release to send" }
         if muted { return "Muted" }
+        if live && voice.isThinking { return "Thinking…" }
         if speaking { return "Speaking…" }
         if live { return "Listening…" }
         return "Tap or hold to talk"

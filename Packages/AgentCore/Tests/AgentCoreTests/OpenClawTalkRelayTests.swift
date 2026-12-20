@@ -245,6 +245,14 @@ final class OpenClawTalkRelayTests: XCTestCase {
         XCTAssertEqual(submitted?["sessionId"] as? String, "relay-1")
         XCTAssertEqual(submitted?["callId"] as? String, "talk-1")
         XCTAssertEqual((submitted?["result"] as? [String: Any])?["result"] as? String, "Sunny and 44 degrees.")
+        ws.talkEvent("toolCall", extra: ["callId": "talk-1", "name": "openclaw_agent_consult",
+                                         "args": ["question": "weather today"]])
+        XCTAssertEqual(ws.sent.filter { $0["method"] as? String == "talk.client.toolCall" }.count, 1,
+                       "Replaying the completed call must not start another agent run")
+        ws.talkEvent("toolCall", extra: ["callId": "talk-2", "name": "openclaw_agent_consult",
+                                         "args": ["question": "weather today"]])
+        XCTAssertEqual(ws.sent.filter { $0["method"] as? String == "talk.client.toolCall" }.count, 2,
+                       "The caller can ask the same question again")
         XCTAssertTrue(errors.isEmpty)
     }
 

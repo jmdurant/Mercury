@@ -83,6 +83,10 @@ final class WatchBridge {
     talk_model = "    enum TalkModel:" + section(voice, "    enum TalkModel:", "    static let shared = LiveVoiceService()")
     lifecycle = "    func start(agentId: String? = nil) {" + section(
         voice, "    func start(agentId: String? = nil) {", "    // MARK: - Push to Talk hooks")
+    # Session activation is synchronous in the fake. Drive the actual success path.
+    activation = section(lifecycle, "            // Activating the session", "            #endif")
+    lifecycle = lifecycle.replace("            // Activating the session" + activation,
+        "            do { try self.startTalkAudio(); self.openVoiceConnection() } catch { self.fail(String(describing: error)) }\n")
     ptt = "    func pttConnect(agentId: String?) {" + section(
         voice, "    func pttConnect(agentId: String?) {", "    /// The ephemeral PTT push token")
     transport = "    private func openSocket(_ url: URL) {" + section(
@@ -92,6 +96,16 @@ final class WatchBridge {
     playback = "    private func acknowledgePlayedMarks() {" + section(
         voice, "    private func acknowledgePlayedMarks() {", "    // MARK: - PCM helpers")
     voice = """import Foundation
+final class TelegramDiagnostics {
+    static let shared = TelegramDiagnostics()
+    func snapshot() -> [String: Any] { [:] }
+}
+final class TestWords {
+    var onUpdate: (() -> Void)?
+    func stop() {}
+    func newTurn() {}
+    func start(sourceFormat: Int) {}
+}
 final class VoiceHarness {
     enum State { case idle, connecting, live, error }
     enum Backend { case custom, openClaw }
@@ -123,6 +137,16 @@ final class VoiceHarness {
     var playedAudio = 0
     var playbackMarks: [(name: String, after: Int)] = []
     var isSpeaking = false
+    var isThinking = false
+    var localLiveEnabled = false
+    var filterLocalLive = true
+    var spokenSeconds = 0.0
+    var heardRevision = 0
+    let spokenWords = TestWords()
+    let playbackFormat = 24000
+    var playingChime = false
+    var chimeGeneration = UUID()
+    func stopObservingAudioChanges() {}
     let engine = FakeEngine()
     let playerNode = FakePlayer()
     let logger = LoggerService("voice")
@@ -174,6 +198,7 @@ enum StatusDataService {
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawChat.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawTalkRelay.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/VoiceTurn.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/LocalLiveInput.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/TalkConnectTimings.swift",
         HERE / "Fixtures.swift", HERE / "Cases.swift", HERE / "TalkCases.swift", *generated,
     ], executable)
@@ -310,6 +335,7 @@ dispatchMain()
         ROOT / "Packages/AgentCore/Sources/AgentCore/WebSocketTransport.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/WSClient.swift",
         ROOT / "Packages/AgentCore/Sources/AgentCore/OpenClawTalkRelay.swift",
+        ROOT / "Packages/AgentCore/Sources/AgentCore/LocalLiveInput.swift",
         main,
     ], executable)
     with socket.socket() as server:

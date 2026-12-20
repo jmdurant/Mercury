@@ -109,6 +109,13 @@ struct AgentSettingsScreen: View {
                         .disabled(voice.state == .live || voice.state == .connecting)
                         .onChange(of: voiceModel) { _, value in voice.talkModel = value }
                         Text(voiceModel.explanation).font(.caption).foregroundStyle(.secondary)
+                        if voiceModel == .local {
+                            Toggle("Filter Live microphone", isOn: Binding(
+                                get: { voice.filterLocalLive }, set: { voice.filterLocalLive = $0 }))
+                                .disabled(voice.callActive)
+                            Text("Keeps pauses together and reduces speaker echo. Turn off to stream continuously.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     if !node.agents.isEmpty {
                         Picker("Default agent", selection: $defaultAgent) {

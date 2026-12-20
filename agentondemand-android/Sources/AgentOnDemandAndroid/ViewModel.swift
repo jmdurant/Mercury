@@ -134,6 +134,9 @@ final class AppViewModel {
 
     var voiceBackend: VoiceBackend { didSet { UserDefaults.standard.set(voiceBackend.rawValue, forKey: "liveVoiceBackend") } }
     var talkModel: TalkModel { didSet { UserDefaults.standard.set(talkModel.rawValue, forKey: "liveVoiceTalkModel") } }
+    var filterLocalLive = UserDefaults.standard.object(forKey: "filterLocalLive") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(filterLocalLive, forKey: "filterLocalLive") }
+    }
     var defaultAgentId: String { didSet { UserDefaults.standard.set(defaultAgentId, forKey: "liveVoiceDefaultAgent") } }
     var customVoiceEndpoint: String { didSet { UserDefaults.standard.set(customVoiceEndpoint, forKey: "liveVoiceEndpoint") } }
     var customRemoteVoiceEndpoint: String { didSet { UserDefaults.standard.set(customRemoteVoiceEndpoint, forKey: "liveVoiceRemote") } }
@@ -275,6 +278,7 @@ final class AppViewModel {
     var userTranscript: String = ""
     var assistantTranscript: String = ""
     var isAgentSpeaking: Bool = false
+    var isThinking = false
     /// Seconds of audible reply played this turn; paces the Talk transcript.
     private var spokenSeconds = 0.0
     private var pendingAudibleSeconds: [Int: Double] = [:]
@@ -1646,6 +1650,8 @@ final class AppViewModel {
         releaseTimeout?.cancel()
         releaseTimeout = nil
         inputMode = mode
+        voiceRelay?.setLocalLive(filterLocalLive && mode == .handsFree)
+        if isAgentSpeaking && mode == .handsFree { voiceRelay?.playbackResumed() }
         if !mode.captures { turn.updateLevel(0) }
         lastVoiceActivityAt = Date()
         let error = PlatformAudio.setCapture(mode.captures)
@@ -1709,6 +1715,7 @@ final class AppViewModel {
         playedAudio = 0
         playbackMarks.removeAll()
         isAgentSpeaking = false
+        isThinking = false
         resetSpokenProgress()
     }
 
@@ -1742,6 +1749,14 @@ final class AppViewModel {
             return self.operatorParameters(nonce: nonce, auth: cred, scopes: selectedModel.scopes)
         }
         voiceRelay = relay
+        relay.setLocalLive(filterLocalLive && inputMode == .handsFree)
+        relay.onThinking = { [weak self, weak relay] active in
+            Task { @MainActor in
+                guard let self, let relay, self.voiceRelay === relay else { return }
+                self.isThinking = active
+                self.lastVoiceActivityAt = Date()
+            }
+        }
         relay.onAuthenticated = { [weak self] token in
             Task { @MainActor in self?.saveVoiceToken(token, gatewayIdentity: gwId) }
         }
@@ -1757,8 +1772,11 @@ final class AppViewModel {
                             self.handleCapturedAudio(base64: b64, rms: rms, isTalk: true)
                         }
                     },
-                    onPlaybackDone: { [weak self] seq in
-                        Task { @MainActor in self?.handlePlaybackDone(sequence: seq) }
+                    onPlaybackDone: { [weak self, weak relay] seq in
+                        Task { @MainActor in
+                            guard let self, let relay, self.voiceRelay === relay else { return }
+                            self.handlePlaybackDone(sequence: seq)
+                        }
                     },
                     onInterrupted: { [weak self, weak relay] message in
                         Task { @MainActor in
@@ -1790,6 +1808,7 @@ final class AppViewModel {
             Task { @MainActor in
                 guard let self, let relay, self.voiceRelay === relay else { return }
                 PlatformAudio.clearPlayback()
+                self.playedAudio = self.scheduledAudio
                 for mark in self.playbackMarks { relay.acknowledgeMark(mark.name) }
                 self.playbackMarks.removeAll()
                 self.isAgentSpeaking = false
@@ -1799,6 +1818,10 @@ final class AppViewModel {
         relay.onMark = { [weak self, weak relay] name in
             Task { @MainActor in
                 guard let self, let relay, self.voiceRelay === relay else { return }
+                guard self.playbackMarks.count < 256 else {
+                    self.failVoice("Voice playback acknowledgements fell behind. Please reconnect.")
+                    return
+                }
                 self.playbackMarks.append((name, self.scheduledAudio))
                 self.flushPlayedMarks()
             }
@@ -1928,13 +1951,13 @@ final class AppViewModel {
         if autoStopOnSilence {
             if rms > 0.02 {
                 lastVoiceActivityAt = Date()
-            } else if !isAgentSpeaking, Date().timeIntervalSince(lastVoiceActivityAt) > silenceTimeout {
+            } else if !isAgentSpeaking, !isThinking, Date().timeIntervalSince(lastVoiceActivityAt) > silenceTimeout {
                 stopVoice()
                 return
             }
         }
         if isTalk {
-            voiceRelay?.appendAudio(data)
+            voiceRelay?.appendLiveAudio(data)
         } else {
             customVoiceWS?.sendData(data)
         }
@@ -1947,6 +1970,7 @@ final class AppViewModel {
         }
         if playedAudio >= scheduledAudio {
             isAgentSpeaking = false
+            voiceRelay?.playbackDrained()
         }
         flushPlayedMarks()
     }

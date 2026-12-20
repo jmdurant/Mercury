@@ -200,6 +200,18 @@ struct WearSettings: View {
             Text("Settings").font(.headline)
             NavigationLink("Gateway setup") { WearSetup() }
             NavigationLink("Telegram account") { WearTelegram() }
+            if model.voiceBackend == .openClaw {
+                Text("Talk model").font(.caption)
+                Picker("Talk model", selection: $model.talkModel) {
+                    ForEach(TalkModel.allCases) { option in
+                        Text(option == .local ? "Local Nemotron" : option.label).tag(option)
+                    }
+                }.labelsHidden().disabled(model.callActive)
+                if model.talkModel == .local {
+                    Toggle("Filter Live mic", isOn: $model.filterLocalLive)
+                        .font(.caption).disabled(model.callActive)
+                }
+            }
             Button("Permissions") { model.requestPermissions() }.buttonStyle(.bordered)
             ForEach(AgentConsent.allCases) { category in
                 Toggle(category.label, isOn: Binding(

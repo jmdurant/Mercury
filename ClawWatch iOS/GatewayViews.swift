@@ -214,6 +214,7 @@ struct AgentVoiceControls: View {
     private var recording: Bool { active && voice.inputMode == .held }
     private var sending: Bool { active && voice.turn.sending }
     private var speaking: Bool { active && voice.isSpeaking }
+    private var thinking: Bool { live && voice.isThinking }
     private var muted: Bool { live && voice.inputMode == .muted }
     private var compact: Bool {
         #if os(watchOS)
@@ -225,7 +226,7 @@ struct AgentVoiceControls: View {
     private var diameter: CGFloat { compact ? 66 : 174 }
     private var color: Color {
         if cancelling || muted { return .gray }
-        if connecting || sending { return .orange }
+        if connecting || sending || thinking { return .orange }
         if recording { return .pink }
         if speaking { return .blue }
         return .teal
@@ -240,6 +241,7 @@ struct AgentVoiceControls: View {
         if sending { return "Sending…" }
         if recording { return voice.turn.latched ? "Tap to send" : "Release to send" }
         if muted { return "Muted" }
+        if thinking { return "Thinking…" }
         if speaking { return "Speaking…" }
         if live { return "Listening…" }
         return "Tap or hold to talk"

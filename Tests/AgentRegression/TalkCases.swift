@@ -141,7 +141,7 @@ extension AgentRegression {
         var stalled = false
         slow.onError = { _ in stalled = true }
         slow.start { _ in }; authenticateTalk(slowWS); talkSession(slowWS); talkEvent(slowWS, "ready")
-        for _ in 0..<49 { slow.appendAudio(Data([0, 0])) }
+        for _ in 0..<20 { slow.appendAudio(Data(count: 48000)) }
         check(stalled, "Bound unacknowledged microphone uploads")
         reply(slowWS, method: "talk.session.close", payload: ["ok": true])
         print("PASS: Talk auth, subscription/API contract, ordering, session isolation, interruption, cleanup and backpressure")
@@ -196,9 +196,29 @@ extension AgentRegression {
         print("PASS: local Talk uses rc-voice with Talk and read scopes")
         voice.beginConversation(agentID: "Studio", holding: true)
         let cancelled = WSClient.instances.last!
+        _ = voice.turn.capture(Data([1, 0]), rms: 0.1, sampleRate: 24000)
         voice.releaseHold()
+        check(voice.sendWhenReady && !voice.hasCaptureTap, "Early release keeps the recording until ready")
+        voice.stop()
         cancelled.onOpen?()
-        check(voice.state == .idle && cancelled.closed && !voice.hasCaptureTap, "Release cancels a connecting hold")
+        check(voice.state == .idle && cancelled.closed && !voice.sendWhenReady, "Stop cancels early recording")
+        voice.beginConversation(agentID: "Studio", holding: true)
+        let early = WSClient.instances.last!
+        _ = voice.turn.capture(Data([2, 0]), rms: 0.1, sampleRate: 24000)
+        voice.releaseHold()
+        early.onOpen?()
+        authenticateTalk(early)
+        talkSession(early, model: "nemotron")
+        check(voice.sendWhenReady && !voice.hasCaptureTap, "Keep microphone off until the relay is ready")
+        talkEvent(early, "ready")
+        let uploads = early.sent.filter { $0["method"] as? String == "talk.session.appendAudio" }
+        check(uploads.count == 1 && !voice.sendWhenReady && voice.inputMode == .released, "Upload early recording once")
+        let earlyParams = uploads.first?["params"] as? [String: Any]
+        check(earlyParams?["audioBase64"] as? String == Data([2, 0]).base64EncodedString(), "Cancelled recording must be gone")
+        reply(early, method: "talk.session.appendAudio")
+        reply(early, method: "talk.session.appendAudio")
+        voice.stop()
+        reply(early, method: "talk.session.close")
         voice.beginConversation(agentID: "Studio", holding: true)
         let inline = WSClient.instances.last!
         inline.onOpen?()
@@ -233,6 +253,10 @@ extension AgentRegression {
         check(!voice.hasCaptureTap && voice.inputMode == .muted, "Hands-free mute detaches input")
         voice.toggleMute()
         check(voice.hasCaptureTap && voice.inputMode == .handsFree, "Unmute restores hands-free")
+        talkEvent(inline, "transcript", extra: ["role": "user", "text": "hello"])
+        check(voice.isThinking, "Local Live shows pending reply")
+        talkEvent(inline, "transcript", extra: ["role": "assistant", "text": "hi"])
+        check(!voice.isThinking, "Answer ends the wait")
         voice.stop()
         reply(inline, method: "talk.session.close", payload: ["ok": true])
         check(!voice.engine.running && voice.conversationAgentID == nil, "End releases conversation")

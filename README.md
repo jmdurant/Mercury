@@ -32,7 +32,7 @@ On phones, open **Talk** from an agent conversation or a linked Telegram chat fo
 - **Tap** the microphone to record one turn. Tap it again to send, or tap **Cancel** to discard it. The app keeps the recording in memory until you send. One recording can last up to a minute.
 - **Hold** the same microphone, wait for it to connect and speak. Release to send or slide away to cancel. Releasing during connection cancels the attempt. The next turn can reuse the connection for two minutes.
 - **Auto-send** applies to tapped recordings. Turn it on to send after at least half a second of detected speech followed by a 1.5-second pause. The app remembers this choice on the current device. Holding always waits for release.
-- **Live** opens a continuous conversation. Audio streams to the voice service, which handles turn detection. Tap the microphone to mute or unmute. **End Live** closes the call.
+- **Live** opens a continuous conversation. Tap the microphone to mute or unmute. **End Live** closes the call. Local Nemotron filters the microphone on the device by default.
 - **System Push-to-Talk** in iPhone **Settings** connects the system button to the default agent. Turn it off to use the in-app microphone. The Apple Watch Push-to-Talk shortcut opens the voice controls without starting a call.
 - **Telegram** messages and voice notes stay in Telegram. In a linked chat the Talk control opens voice with the selected OpenClaw agent.
 
@@ -218,6 +218,14 @@ OpenClaw Talk streams 24 kHz PCM16 audio through the Gateway WebSocket. OpenClaw
 The conversation model can follow the Gateway settings, explicitly use **GPT-Live · ChatGPT first** (`gpt-live-1-codex`), or use **GPT-Live · API** (`gpt-live-1`). The ChatGPT route can fall back to paid API authentication when OAuth is unavailable. Gateway defaults prefer an available configured Platform credential over ChatGPT sign-in. Account/model access remains subject to the Gateway's provider configuration.
 
 **Local Nemotron (rc-voice)** uses a self-hosted realtime voice provider, `rc-voice`, registered on the Gateway by an OpenClaw plugin. A local Nemotron VoiceChat engine hears and speaks, and the OpenClaw agent answers. With this provider the Gateway leaves the agent consult to the client. The app runs `openclaw_agent_consult` itself: it starts the run with `talk.client.toolCall`, waits for the run's final chat message (up to 120 seconds) and returns the answer with `talk.session.submitToolResult`. Other provider tool calls are refused. This option also requests `operator.read` to receive chat events, so the Gateway asks you to approve the device again the first time you use it.
+
+**Filter Live microphone** appears when you choose Local Nemotron. On smaller screens the switch reads **Filter Live mic**. Turn it off between calls to compare continuous streaming. Tap-and-send, hold-to-talk, system Push-to-Talk, GPT-Live and custom voice bypass this input filter.
+
+The filter keeps up to 240 ms of recent sound to preserve the start of a word. It streams speech, holds back longer pauses, then signals the end of a turn after 1.28 seconds of quiet. During playback it requires a louder, sustained voice to interrupt. The existing system echo canceller still processes the microphone. The app shows **Listening**, **Thinking** and **Speaking** as the turn progresses.
+
+Update both the rc-voice daemon and its OpenClaw plugin for explicit interruption and completion after playback. The app recognizes support from a playback mark beginning with `rc-live-v1-`. With older servers, interruption still relies on the provider hearing the microphone audio.
+
+For a speaker test, ask a question with a one-second pause in the middle. Check that it produces one answer. Stay silent during the reply and check for an extra user transcript. Next, correct the question during the thinking cue and during a longer answer. The earlier answer should stop and stay stopped. Try a short reply immediately after playback, then repeat with headphones and with filtering off.
 
 Native Talk stays connected until you end it by default. Optional auto-stop has its own setting, so the custom server's previous silence timeout does not cut off a new GPT-Live conversation. With the OpenAI provider the client supports these two GPT-Live models; an older GA Realtime model selected on the Gateway produces an actionable error instead of starting a call without agent-tool support.
 

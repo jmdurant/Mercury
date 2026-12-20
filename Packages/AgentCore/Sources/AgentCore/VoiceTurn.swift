@@ -24,7 +24,7 @@ public final class VoiceTurn {
     @ObservationIgnored private var samples = 0
     @ObservationIgnored private var speech = 0
     @ObservationIgnored private var quiet = 0
-    @ObservationIgnored private var noiseFloor = 0.0025
+    @ObservationIgnored private var noise = VoiceNoiseFloor()
     @ObservationIgnored private var consecutive = 0
     @ObservationIgnored private var generation = UUID()
 
@@ -56,10 +56,9 @@ public final class VoiceTurn {
 
         // Use normalized RMS (0...1). Adapt the floor only on quiet frames
         // so the speaker's own voice cannot keep raising the threshold.
-        let threshold = max(0.003, noiseFloor * 2.2, noiseFloor + 0.002)
         let minimum = Int(Double(sampleRate) * Self.minimumSpeech)
         let onset = sampleRate / 12
-        if rms > threshold {
+        if noise.detectsSpeech(rms) {
             let previous = consecutive
             consecutive += count
             if consecutive >= onset {
@@ -69,14 +68,13 @@ public final class VoiceTurn {
                 quiet += count
             }
         } else {
-            noiseFloor = max(0.0005, noiseFloor * 0.9 + rms * 0.1)
             consecutive = 0
             quiet += count
             if quiet > sampleRate / 2 && speech < minimum { speech = 0 }
         }
         // Keep soft words and a short pause. Compress long stretches of near
         // silence so the provider receives a single turn when the user sends.
-        if quiet <= sampleRate / 4 || rms > noiseFloor * 1.2 { recording.append(data) }
+        if quiet <= sampleRate / 4 || rms > noise.floor * 1.2 { recording.append(data) }
         guard latched && autoSend else { return .keepListening }
         if speech >= minimum && consecutive == 0 &&
            quiet >= Int(Double(sampleRate) * Self.pause) { return .send }
@@ -94,7 +92,7 @@ public final class VoiceTurn {
         speech = 0
         quiet = 0
         consecutive = 0
-        noiseFloor = 0.0025
+        noise = VoiceNoiseFloor()
     }
 
     public func submit(to relay: OpenClawTalkRelay?, sendCustom: (Data) -> Void) {

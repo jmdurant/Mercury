@@ -42,6 +42,7 @@ public final class OpenClawTalkRelay {
     public var onNotice: ((String) -> Void)?
     public var onEnded: (() -> Void)?
     public var onAuthenticated: ((String) -> Void)?
+    public var onThinking: ((Bool) -> Void)?
 
     private struct Pending {
         let timeout: DispatchWorkItem
@@ -62,6 +63,8 @@ public final class OpenClawTalkRelay {
     private var consults: [String: Consult] = [:]
     /// Tool calls being handled, so a repeated event does not start a second run.
     private var activeToolCalls: Set<String> = []
+    private var toolTurns: [String: String] = [:]
+    private var recentToolCalls: [String] = []
     private var pending: [String: Pending] = [:]
     private var startupTimeout: DispatchWorkItem?
     private var sessionId: String?
@@ -77,14 +80,22 @@ public final class OpenClawTalkRelay {
     private var closeRequested = false
     // Retain the connection through close acknowledgement, including a late create response.
     private var shutdownHold: OpenClawTalkRelay?
-    private struct QueuedAudio { let data: Data; let acknowledged: (() -> Void)? }
+    private enum Upload {
+        case audio(Data, (() -> Void)?)
+        case mark(String)
+    }
+    private var liveInput: LocalLiveInput?
+    private var supportsCancellation = false
+    private var thinkingTimeout: DispatchWorkItem?
     private static let maxAudioRequests = 4
     private static let maxAudioRequestBytes = 48000
     /// About 15 s of 24 kHz PCM16 waiting to upload before giving up.
     private static let maxQueuedAudioBytes = 720_000
-    private var queuedAudio: [QueuedAudio] = []
+    private var queuedAudio: [Upload] = []
     private var queuedAudioBytes = 0
     private var audioRequests = 0
+    private var markInFlight = false
+    private var queuedMarks = 0
     private var inputSamples: Int64 = 0
     private var hasInput = false
     private let inputOrigin = ProcessInfo.processInfo.systemUptime * 1000
@@ -150,6 +161,65 @@ public final class OpenClawTalkRelay {
         appendAudio(data, acknowledged: nil)
     }
 
+    /// Set once on connection and whenever the user switches input modes.
+    /// Recorded turns and other providers use the unmodified audio path.
+    public func setLocalLive(_ enabled: Bool) {
+        if liveInput != nil { thinking(false) }
+        liveInput = enabled && provider == "rc-voice" ? LocalLiveInput() : nil
+    }
+
+    public func appendLiveAudio(_ data: Data) {
+        guard ready, !closing, !closed else { return }
+        guard let events = liveInput?.capture(data) else { appendAudio(data); return }
+        for event in events {
+            switch event {
+            case .interrupt: interruptLocalOutput()
+            case .audio(let pcm): appendAudio(pcm)
+            case .finish:
+                finishInputTurn()
+                // A short noise burst might never produce a transcript.
+                thinking(true, timeout: 8)
+            }
+        }
+    }
+
+    public func playbackDrained() {
+        liveInput?.playbackEnded()
+    }
+
+    public func playbackResumed() {
+        liveInput?.playbackStarted()
+    }
+
+    private func thinking(_ active: Bool, timeout: Double = 0) {
+        thinkingTimeout?.cancel()
+        thinkingTimeout = nil
+        if !active { liveInput?.awaitingReply(false) }
+        onThinking?(active)
+        if active {
+            let work = DispatchWorkItem { [weak self] in self?.thinking(false) }
+            thinkingTimeout = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: work)
+        }
+    }
+
+    private func interruptLocalOutput() {
+        // Older daemons clear playback without completing the gateway's
+        // cancellation handshake. Let them detect the interruption from PCM.
+        guard supportsCancellation, let turn = outputTurn, let sessionId else { return }
+        discardConsults(for: turn)
+        retire(turn)
+        outputTurn = nil
+        thinking(false)
+        request("talk.session.cancelOutput", ["sessionId": sessionId, "turnId": turn,
+                "reason": "barge-in"], timeout: 8) { [weak self] result in
+            if case .failure(let error) = result { self?.onNotice?(error.message) }
+        }
+        // Clearing the player can acknowledge its remaining marks. Issue
+        // cancellation first, while the gateway still owns the output turn.
+        onClear?()
+    }
+
     /// Microphone buffers arrive every few tens of milliseconds. Queue them and
     /// send each request with everything queued so far, so a slow link (a watch
     /// relaying through its phone) batches audio instead of piling up requests.
@@ -163,8 +233,7 @@ public final class OpenClawTalkRelay {
         var offset = 0
         while offset < data.count {
             let end = min(offset + Self.maxAudioRequestBytes, data.count)
-            queuedAudio.append(QueuedAudio(data: data.subdata(in: offset..<end),
-                                           acknowledged: end == data.count ? acknowledged : nil))
+            queuedAudio.append(.audio(data.subdata(in: offset..<end), end == data.count ? acknowledged : nil))
             offset = end
         }
         queuedAudioBytes += data.count
@@ -172,14 +241,26 @@ public final class OpenClawTalkRelay {
     }
 
     private func pumpAudio() {
-        while audioRequests < Self.maxAudioRequests, !queuedAudio.isEmpty,
-              ready, !closing, !closed, let sessionId, let contract {
+        while let first = queuedAudio.first,
+              ready, !closing, !closed, !markInFlight, let sessionId, let contract {
+            if case .mark(let name) = first {
+                // Fence both sides. Audio captured under speaker echo protection
+                // must reach the gateway before it releases that protection.
+                guard audioRequests == 0 else { return }
+                queuedAudio.removeFirst()
+                queuedMarks -= 1
+                markInFlight = true
+                sendMark(name, sessionId: sessionId)
+                return
+            }
+            guard audioRequests < Self.maxAudioRequests else { return }
             var chunk = Data()
             var acks: [() -> Void] = []
-            while let next = queuedAudio.first, chunk.count + next.data.count <= Self.maxAudioRequestBytes {
+            while case let .audio(data, ack)? = queuedAudio.first,
+                  chunk.count + data.count <= Self.maxAudioRequestBytes {
                 queuedAudio.removeFirst()
-                chunk.append(next.data)
-                if let ack = next.acknowledged { acks.append(ack); break }
+                chunk.append(data)
+                if let ack { acks.append(ack); break }
             }
             queuedAudioBytes -= chunk.count
             audioRequests += 1
@@ -208,8 +289,28 @@ public final class OpenClawTalkRelay {
 
     public func acknowledgeMark(_ name: String) {
         guard ready, !closing, let sessionId else { return }
+        if provider == "rc-voice" {
+            guard queuedMarks < 256 else {
+                fail("Voice playback acknowledgements fell behind. Please reconnect.")
+                return
+            }
+            queuedMarks += 1
+            queuedAudio.append(.mark(name))
+            pumpAudio()
+            return
+        }
+        sendMark(name, sessionId: sessionId)
+    }
+
+    private func sendMark(_ name: String, sessionId: String) {
+        liveInput?.acknowledgingPlayback()
         request("talk.session.acknowledgeMark", ["sessionId": sessionId, "markName": name]) { [weak self] result in
-            if case .failure(let error) = result { self?.fail(error.message) }
+            guard let self, !self.closing else { return }
+            if case .failure(let error) = result { self.fail(error.message); return }
+            if self.markInFlight {
+                self.markInFlight = false
+                self.pumpAudio()
+            }
         }
     }
 
@@ -221,6 +322,8 @@ public final class OpenClawTalkRelay {
         startupTimeout?.cancel(); startupTimeout = nil
         onReady = nil; onAudio = nil; onClear = nil; onMark = nil
         onTranscript = nil; onError = nil; onNotice = nil; onEnded = nil
+        thinkingTimeout?.cancel(); thinkingTimeout = nil; onThinking = nil
+        liveInput = nil
         earlyEvents.removeAll(); earlyEventBytes = 0
         queuedAudio.removeAll(); queuedAudioBytes = 0
         if sessionId != nil { closeSession() }
@@ -244,6 +347,8 @@ public final class OpenClawTalkRelay {
         for consult in consults.values { consult.timeout.cancel() }
         consults.removeAll()
         activeToolCalls.removeAll()
+        toolTurns.removeAll()
+        recentToolCalls.removeAll()
         earlyEvents.removeAll()
         client.close()
         shutdownHold = nil
@@ -413,16 +518,35 @@ public final class OpenClawTalkRelay {
             }
             if let current = outputTurn, current != turn { retire(current); onClear?() }
             outputTurn = turn
+            liveInput?.playbackStarted()
             onAudio?(data)
         case "clear":
             guard turn == nil || turn == outputTurn else { return }
-            if let current = outputTurn { retire(current) }
+            if let current = outputTurn {
+                if supportsCancellation { discardConsults(for: current) }
+                retire(current)
+            }
             outputTurn = nil
+            liveInput?.playbackEnded()
+            if liveInput != nil { thinking(false) }
             onClear?()
         case "mark":
-            if ready, let name = payload["markName"] as? String { onMark?(name) }
+            if ready, let name = payload["markName"] as? String {
+                if provider == "rc-voice" && name.hasPrefix("rc-live-v1-") {
+                    supportsCancellation = true
+                    if thinkingTimeout != nil { liveInput?.awaitingReply(true) }
+                }
+                onMark?(name)
+            }
+        case "audioDone":
+            if liveInput != nil, turn == nil || turn == outputTurn { thinking(false) }
         case "transcript":
             if let role = payload["role"] as? String, let text = payload["text"] as? String {
+                if provider == "rc-voice", let turn, retiredTurns.contains(turn) { return }
+                if liveInput != nil {
+                    thinking(role == "user", timeout: Self.consultTimeout)
+                    liveInput?.awaitingReply(role == "user" && supportsCancellation)
+                }
                 onTranscript?(role, String(text.suffix(4000)))
             }
         case "toolCall":
@@ -432,8 +556,10 @@ public final class OpenClawTalkRelay {
                 return
             }
             guard ready, let callId = payload["callId"] as? String, !callId.isEmpty,
-                  !activeToolCalls.contains(callId) else { return }
+                  !activeToolCalls.contains(callId), !recentToolCalls.contains(callId) else { return }
+            if let turn, retiredTurns.contains(turn) { return }
             activeToolCalls.insert(callId)
+            toolTurns[callId] = turn ?? outputTurn
             // Only the agent consult runs here; nothing else a provider asks for is executed locally.
             guard payload["name"] as? String == Self.agentConsultTool else {
                 submitToolResult(callId, ["error": "This client only runs \(Self.agentConsultTool)."])
@@ -468,7 +594,7 @@ public final class OpenClawTalkRelay {
         let params: [String: Any] = ["sessionKey": sessionKey, "callId": callId, "name": Self.agentConsultTool,
                                      "args": args, "relaySessionId": sessionId]
         request("talk.client.toolCall", params, timeout: 60) { [weak self] result in
-            guard let self, !self.closing, !self.closed else { return }
+            guard let self, !self.closing, !self.closed, self.activeToolCalls.contains(callId) else { return }
             switch result {
             case .failure(let error):
                 self.submitToolResult(callId, ["error": error.message])
@@ -509,8 +635,26 @@ public final class OpenClawTalkRelay {
         submitToolResult(consult.callId, result)
     }
 
-    private func submitToolResult(_ callId: String, _ result: [String: Any]) {
+    private func discardConsults(for turn: String) {
+        // The daemon has discarded this output. Ignore both a pending start
+        // acknowledgement and a subsequent chat completion for that turn.
+        for (runId, consult) in consults where toolTurns[consult.callId] == turn {
+            consult.timeout.cancel()
+            consults.removeValue(forKey: runId)
+        }
+        for (callId, owner) in toolTurns where owner == turn { retireToolCall(callId) }
+    }
+
+    private func retireToolCall(_ callId: String) {
         activeToolCalls.remove(callId)
+        toolTurns.removeValue(forKey: callId)
+        // A replay after the final chat event is still the same consult.
+        recentToolCalls.append(callId)
+        if recentToolCalls.count > 128 { recentToolCalls.removeFirst() }
+    }
+
+    private func submitToolResult(_ callId: String, _ result: [String: Any]) {
+        retireToolCall(callId)
         guard !closing, !closed, let sessionId else { return }
         request("talk.session.submitToolResult", ["sessionId": sessionId, "callId": callId, "result": result],
                 timeout: 15) { [weak self] outcome in

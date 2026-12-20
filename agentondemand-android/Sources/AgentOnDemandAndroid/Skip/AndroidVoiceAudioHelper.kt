@@ -26,6 +26,10 @@ object AndroidVoiceAudioHelper {
     private val playbackExecutor = Executors.newSingleThreadExecutor()
     private val running = AtomicBoolean(false)
     private val generation = AtomicInteger(0)
+    private val playbackGeneration = AtomicInteger(0)
+    // Owned by playbackExecutor. AudioTrack.write only enqueues the samples.
+    private var writtenFrames = 0L
+    private var playbackFailure: (() -> Unit)? = null
 
     private var focus: Pair<AudioManager, AudioFocusRequest>? = null
     @Volatile private var recorder: AudioRecord? = null
@@ -110,6 +114,7 @@ object AndroidVoiceAudioHelper {
             }
 
             track = outTrack
+            playbackExecutor.execute { writtenFrames = 0 }
             val currentGen = generation.incrementAndGet()
             fun interrupt(message: String) {
                 if (generation.get() != currentGen || !running.get()) return
@@ -167,6 +172,7 @@ object AndroidVoiceAudioHelper {
             AgentVoiceService.start(context)
             resumeCapture?.invoke()
             playbackDoneCallback = onPlaybackDone
+            playbackFailure = { interrupt("Audio playback stopped. Tap Talk to reconnect.") }
             ""
         } catch (e: Throwable) {
             stop()
@@ -178,27 +184,46 @@ object AndroidVoiceAudioHelper {
 
     fun playBase64(base64: String, sequence: Int) {
         val currentGen = generation.get()
+        val epoch = playbackGeneration.get()
         if (!running.get()) return
         val bytes = runCatching { Base64.decode(base64, Base64.DEFAULT) }.getOrNull() ?: return
         if (bytes.isEmpty()) return
         playbackExecutor.execute {
-            if (!running.get() || generation.get() != currentGen) return@execute
+            if (!running.get() || generation.get() != currentGen || playbackGeneration.get() != epoch) return@execute
             val out = track ?: return@execute
-            runCatching { out.write(bytes, 0, bytes.size, AudioTrack.WRITE_BLOCKING) }
+            val written = runCatching { out.write(bytes, 0, bytes.size, AudioTrack.WRITE_BLOCKING) }.getOrDefault(-1)
+            if (written != bytes.size) {
+                mainHandler.post { if (generation.get() == currentGen && playbackGeneration.get() == epoch) playbackFailure?.invoke() }
+                return@execute
+            }
+            writtenFrames += written / 2
+            val target = writtenFrames
+            val deadline = android.os.SystemClock.elapsedRealtime() + 5000L
             mainHandler.post {
-                if (running.get() && generation.get() == currentGen) {
-                    playbackDoneCallback?.invoke(sequence)
+                fun checkPresented() {
+                    if (!running.get() || generation.get() != currentGen || playbackGeneration.get() != epoch) return
+                    val presented = runCatching { out.playbackHeadPosition.toLong() and 0xffffffffL }
+                        .getOrElse { playbackFailure?.invoke(); return }
+                    when {
+                        presented >= target -> playbackDoneCallback?.invoke(sequence)
+                        android.os.SystemClock.elapsedRealtime() >= deadline -> playbackFailure?.invoke()
+                        else -> mainHandler.postDelayed({ checkPresented() }, 15)
+                    }
                 }
+                checkPresented()
             }
         }
     }
 
     fun clearPlayback() {
         val out = track ?: return
+        playbackGeneration.incrementAndGet()
+        runCatching { out.pause() }
         playbackExecutor.execute {
             runCatching {
                 out.pause()
                 out.flush()
+                writtenFrames = 0
                 if (running.get()) out.play()
             }
         }
@@ -237,6 +262,7 @@ object AndroidVoiceAudioHelper {
         focus?.let { (manager, request) -> runCatching { manager.abandonAudioFocusRequest(request) } }
         focus = null
         playbackDoneCallback = null
+        playbackFailure = null
         runCatching { recorder?.stop() }
         runCatching { captureThread?.join(200) }
         captureThread = null
@@ -245,6 +271,7 @@ object AndroidVoiceAudioHelper {
         runCatching { recorder?.release() }; recorder = null
         val oldTrack = track
         track = null
+        runCatching { oldTrack?.pause() } // wake a blocking write before releasing the track
         playbackExecutor.execute {
             runCatching { oldTrack?.pause() }
             runCatching { oldTrack?.flush() }

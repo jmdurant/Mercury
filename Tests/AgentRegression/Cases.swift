@@ -251,10 +251,11 @@ struct AgentRegression {
         check(StatusDataService.calls.isEmpty, "Denied node request touched sensors")
 
         let info = await invoke(original, "device.info")
-        let details = try! JSONDecoder().decode([String: String].self, from: Data((info["payloadJSON"] as! String).utf8))
+        let details = try! JSONSerialization.jsonObject(with: Data((info["payloadJSON"] as! String).utf8)) as! [String: Any]
         check(original.sent.last?["method"] as? String == "node.invoke.result", "Reply through the gateway node")
-        check(details["platform"] == "ios" && details["app"] == "AgentOnDemand" &&
-              details["session"] == AutoResponderStore.sessionId && details.count == 3,
+        check(details["platform"] as? String == "ios" && details["app"] as? String == "AgentOnDemand" &&
+              details["session"] as? String == AutoResponderStore.sessionId &&
+              details["talk"] is [[String: Any]] && details.count == 4,
               "Basic device info should not include sensor data")
         check(StatusDataService.calls.isEmpty, "Basic info must not query sensors")
         print("PASS: iPhone device.info over node.invoke with health access disabled")

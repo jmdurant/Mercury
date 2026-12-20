@@ -359,6 +359,11 @@ struct WatchAgentSettings: View {
                         ForEach(LiveVoiceService.TalkModel.allCases) { model in Text(model.label).tag(model) }
                     }
                     .disabled(voice.state == .live || voice.state == .connecting)
+                    if voice.talkModel == .local {
+                        Toggle("Filter Live mic", isOn: Binding(
+                            get: { voice.filterLocalLive }, set: { voice.filterLocalLive = $0 }))
+                            .disabled(voice.callActive)
+                    }
                 }
                 if let error = voice.lastError {
                     Text(error).font(.caption2).foregroundStyle(.red)
