@@ -406,9 +406,14 @@ struct AgentRegression {
         let voice = VoiceHarness()
         voice.start()
         let original = WSClient.instances.last!
-        check(voice.state == .connecting && !voice.engine.running, "Do not capture before the socket is open")
+        check(voice.listeningWhileConnecting && voice.engine.running, "Live records locally while connecting")
+        let early = Data(repeating: 3, count: 9602)
+        voice.captureEarly(early)
+        check(original.sentAudio.isEmpty, "Keep early Live audio local until the socket opens")
         original.onOpen?()
-        check(voice.state == .live && voice.engine.running, "Open socket starts capture")
+        check(voice.state == .live && voice.engine.running && !voice.listeningWhileConnecting, "Keep capturing after open")
+        original.onOpen?()
+        check(original.sentAudio == early, "Send early Live audio once, including the final partial chunk")
         original.onClose?("test failure")
         check(voice.state == .error && !voice.engine.running, "Failure stops microphone capture")
         check(voice.engine.inputNode.removals == 1 && original.closed, "Failure removes tap and closes socket")
@@ -428,8 +433,13 @@ struct AgentRegression {
         check(voice.state == .error && !voice.engine.running, "Partial capture setup is cleaned up")
         voice.failCapture = false
         voice.start()
+        voice.captureEarly(early)
         WSClient.instances.last!.onWaiting?("unreachable")
         check(voice.state == .error && !voice.engine.running, "Unreachable connection is retryable")
+        voice.start()
+        let retry = WSClient.instances.last!
+        retry.onOpen?()
+        check(retry.sentAudio.isEmpty, "Never upload a failed connection's buffered audio on retry")
         voice.stop()
 
         voice.pttConnect(agentId: "test-agent")

@@ -157,10 +157,12 @@ final class VoiceHarness {
     func requestMicrophoneAccess(_ completion: (Bool) -> Void) { completion(microphoneAllowed) }
     func prepareVoiceSession() { lastError = nil; sessionBackend = backend }
     func startCapture() throws {
-        hasCaptureTap = true
+        guard !hasCaptureTap, inputMode.captures else { return }
         engine.running = true
         if failCapture { throw TestError.capture }
+        hasCaptureTap = true
     }
+    func captureEarly(_ data: Data) { bufferEarlyLiveAudio(data) }
     func startTalkAudio() throws { startEarlyCapture() }
     func stopConnectChime() {}
     func playIncoming(_ data: Data) { scheduledAudio += 1 }

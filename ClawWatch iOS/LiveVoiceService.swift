@@ -448,7 +448,6 @@ final class LiveVoiceService: NSObject {
         } else if state == .live { setInput(.released) }
     }
 
-    /// Push-to-talk records while Talk connects (the watch takes several seconds).
     /// Both modes record while Talk connects: push-to-talk into its turn,
     /// Live into earlyLiveAudio, so the user can start talking at once.
     private func startEarlyCapture() {
@@ -456,14 +455,21 @@ final class LiveVoiceService: NSObject {
         try? startCapture()
     }
 
+    private func bufferEarlyLiveAudio(_ data: Data) {
+        earlyLiveAudio.append(data)
+        let excess = earlyLiveAudio.count - Self.earlyLiveLimit
+        if excess > 0 { earlyLiveAudio.removeFirst(excess + excess % 2) }
+    }
+
     private func flushEarlyLiveAudio() {
         let early = earlyLiveAudio
         earlyLiveAudio = Data()
         guard !early.isEmpty else { return }
         TalkConnectTimings.shared.mark("sent \(early.count / 2) early samples")
-        var offset = 0
-        while offset < early.count {
-            let end = min(offset + 9600, early.count)
+        // Trimming the oldest samples can leave Data with a nonzero startIndex.
+        var offset = early.startIndex
+        while offset < early.endIndex {
+            let end = min(offset + 9600, early.endIndex)
             let chunk = early.subdata(in: offset..<end)
             if sessionBackend == .openClaw { relay?.appendLiveAudio(chunk) } else { ws?.sendData(chunk) }
             offset = end
@@ -986,9 +992,7 @@ final class LiveVoiceService: NSObject {
             }
             if self.localLiveEnabled && self.playingChime { return }
             if self.state == .connecting {
-                self.earlyLiveAudio.append(data)
-                let excess = self.earlyLiveAudio.count - Self.earlyLiveLimit
-                if excess > 0 { self.earlyLiveAudio.removeFirst(excess + excess % 2) }
+                self.bufferEarlyLiveAudio(data)
                 return
             }
             if self.sessionBackend == .openClaw { self.relay?.appendLiveAudio(data) }

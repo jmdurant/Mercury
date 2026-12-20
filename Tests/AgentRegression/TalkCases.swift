@@ -157,12 +157,32 @@ extension AgentRegression {
         voice.start(agentId: "assistant")
         let ws = WSClient.instances.last!
         ws.onOpen?()
-        check(!voice.engine.running, "Gateway socket open alone must not capture audio")
+        check(voice.listeningWhileConnecting && voice.engine.running, "Live opens the mic before gateway authentication")
+        var samples = Data()
+        for index in 0..<150 {
+            let chunk = Data(repeating: UInt8(index), count: 4096)
+            samples.append(chunk)
+            voice.captureEarly(chunk)
+        }
         authenticateTalk(ws)
         talkSession(ws)
-        check(!voice.engine.running, "Session allocation alone must not capture audio")
+        let uploadMethod = "talk.session.appendAudio"
+        check(!ws.sent.contains { $0["method"] as? String == uploadMethod }, "Do not upload until Talk is ready")
         talkEvent(ws, "ready")
-        check(voice.state == .live && voice.engine.running, "Capture starts only after Talk is ready")
+        check(voice.state == .live && voice.engine.running, "Live capture continues when Talk is ready")
+        talkEvent(ws, "ready")
+        var received = Data()
+        var cursor = 0
+        while cursor < ws.sent.count {
+            let request = ws.sent[cursor]
+            cursor += 1
+            guard request["method"] as? String == uploadMethod else { continue }
+            let params = request["params"] as! [String: Any]
+            received.append(Data(base64Encoded: params["audioBase64"] as! String)!)
+            ws.frame(["type": "res", "id": request["id"]!, "ok": true, "payload": ["ok": true]])
+        }
+        check(received == samples.suffix(576_000), "Flush exactly the newest 12 seconds once and in order")
+        print("PASS: Live buffers through a slow connection, trims old samples and uploads only after ready")
         talkEvent(ws, "audio", extra: ["audioBase64": "AQA=", "talkEvent": ["turnId": "turn"]])
         talkEvent(ws, "mark", extra: ["markName": "played"])
         check(!ws.sent.contains { $0["method"] as? String == "talk.session.acknowledgeMark" }, "Do not acknowledge unplayed audio")

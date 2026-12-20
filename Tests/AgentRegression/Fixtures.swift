@@ -113,11 +113,12 @@ public final class WSClient: EndpointWebSocketTransport {
     public var onClose: ((String?) -> Void)?
     public var onWaiting: ((String) -> Void)?
     var sent: [[String: Any]] = []
+    var sentAudio = Data()
     var closed = false
     public init() { Self.instances.append(self) }
     public func connect(url: URL, headers: [(String, String)] = []) {}
     public func connect(endpoint: NWEndpoint, tls: Bool, headers: [(String, String)] = []) {}
-    public func sendData(_ data: Data) {}
+    public func sendData(_ data: Data) { sentAudio.append(data) }
     public func close() { closed = true }
     public func sendText(_ text: String) {
         sent.append(try! JSONSerialization.jsonObject(with: Data(text.utf8)) as! [String: Any])
