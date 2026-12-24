@@ -95,6 +95,11 @@ def gateway_test(nodes):
     closed = threading.Event()
     received_info = threading.Event()
     node_sockets = []
+    history_sockets = []
+    sent_texts = []
+    streaming = []
+    reject_once = threading.Event()
+    rejected = threading.Event()
     results = queue.Queue()
 
     def request_action(identifier, command, timeout_ms=25000, **params):
@@ -117,6 +122,12 @@ def gateway_test(nodes):
                     auth = dict(role=role, deviceToken="fixture-" + role)
                     if role == "node":
                         node_logins.append(params["auth"])
+                        if reject_once.is_set():
+                            reject_once.clear()
+                            ws.send(json.dumps(dict(type="res", id=frame["id"], ok=False,
+                                                    error=dict(code="PAIRING_REJECTED", message="Fixture offline"))))
+                            rejected.set()
+                            continue
                         if "bootstrapToken" in params["auth"]:
                             auth["deviceTokens"] = [dict(role="operator", deviceToken="fixture-operator",
                                                          scopes=["operator.read", "operator.write", "operator.talk"])]
@@ -129,7 +140,8 @@ def gateway_test(nodes):
                     if params["id"] == "device-check":
                         assert params["ok"]
                         info = json.loads(params["payloadJSON"])
-                        assert set(info) == {"platform", "app", "model", "session"}
+                        assert set(info) == {"platform", "app", "model", "session", "talk"}
+                        assert isinstance(info["talk"], list)
                         assert info["platform"] == "android" and info["app"] == "AgentOnDemand"
                         received_info.set()
                     else:
@@ -155,9 +167,14 @@ def gateway_test(nodes):
                     payload = {}
                 elif method == "chat.history":
                     assert params["sessionKey"] == key
+                    history_sockets.append(ws)
                     payload = dict(sessionId="fixture", messages=history)
                 elif method == "chat.send":
                     assert params["sessionKey"] == key and params["sessionId"] == "fixture"
+                    sent_texts.append(params["message"])
+                    if params["message"] == "Unconfirmed":
+                        # Simulate a request lost before the gateway could acknowledge it.
+                        continue
                     assert params["message"] == "Hello" and len(history) == 1
                     history.append(dict(role="user", content=params["message"]))
                     payload = dict(runId=params["idempotencyKey"], status="started")
@@ -169,7 +186,8 @@ def gateway_test(nodes):
                         assert {"url.open", "maps.navigate", "workout.get", "weather.get",
                                 "reminders.add", "app.launch"} <= set(params["commands"])
                         assert "shortcuts.run" not in params["commands"]
-                        node_sockets.append(ws)
+                    assert "device.status" in params["commands"]
+                    node_sockets.append(ws)
                     request = dict(id="device-check", nodeId="test-node", command="device.info")
                     ws.send(json.dumps(dict(type="event", event="node.invoke.request", payload=request)))
                 if method == "talk.session.create":
@@ -186,7 +204,14 @@ def gateway_test(nodes):
                                                 payload=dict(relaySessionId="fixture-voice",
                                                              talkEvent=dict(turnId="test-reply"), **event))))
                 if method == "chat.send":
-                    history.append(dict(role="assistant", content="Reply received"))
+                    reply = "Reply received" if args.wear else "**Reply received**\n```swift\n  print(42)\n```"
+                    if not args.wear:
+                        streaming.append((ws, reply, payload["runId"]))
+                        event = dict(state="delta", runId=payload["runId"], sessionKey=key,
+                                     message=dict(role="assistant", content="**Partial reply**\n```swift\n  print(1)\n```"))
+                        ws.send(json.dumps(dict(type="event", event="chat", payload=event)))
+                        continue
+                    history.append(dict(role="assistant", content=reply))
                     event = dict(state="final", runId=payload["runId"], sessionKey=key, message=history[-1])
                     ws.send(json.dumps(dict(type="event", event="chat", payload=event)))
         except ConnectionClosed:
@@ -305,6 +330,15 @@ def gateway_test(nodes):
                 break
             shell("input", "swipe", width // 2, height // 4, width // 2, height * 3 // 4, 380)
             nodes = screen()
+        if not args.wear and len(history) == 1:
+            nodes = enter(nodes, "Chats and agents", "sTuD")
+            assert find(nodes, "Studio") is not None and find(nodes, "Home") is None
+            nodes = tap(nodes, "Clear")
+            assert find(nodes, "Home") is not None
+            nodes = enter(nodes, "Chats and agents", "NoMatch")
+            assert find(nodes, "No matching chats or agents") is not None
+            nodes = tap(nodes, "Clear")
+            print("PASS inbox search, case-insensitive agent match, empty results and reset")
         nodes = tap(nodes, "Studio")
         if args.wear:
             assert find(nodes, "Tap or hold to talk") is not None
@@ -380,10 +414,81 @@ def gateway_test(nodes):
                 assert find(nodes, "Talk to Studio") is not None or find(nodes, "Talk") is not None
             nodes = enter(nodes, "Message", "Hello")
             nodes = tap(nodes, "Send")
+            if not args.wear:
+                assert find(nodes, "Partial reply") is not None and find(nodes, "  print(1)") is not None
+                ws, reply, run = streaming.pop()
+                history.append(dict(role="assistant", content=reply))
+                event = dict(state="final", runId=run, sessionKey=key, message=history[-1])
+                ws.send(json.dumps(dict(type="event", event="chat", payload=event)))
+                nodes = screen()
+                assert find(nodes, "Partial reply") is None
+                print("PASS streamed Markdown and code replaced by final reply")
             assert find(nodes, "Reply received") is not None
+            if not args.wear:
+                for label in ["swift", "Copy code", "  print(42)"]:
+                    assert find(nodes, label) is not None, label
+                print("PASS inline markdown and code block with exact indentation")
             if args.voice and not args.wear:
                 exercise_voice(nodes)
                 print("PASS full-screen Live, mute, hold, tap-to-send, reuse and end")
+            request_action("status-check", "device.status")
+            result = results.get(timeout=5)
+            assert result["id"] == "status-check" and result["ok"], result
+            status = json.loads(result["payloadJSON"])
+            assert set(status) <= {"platform", "app", "talk", "telegram", "battery"}
+            assert set(status["telegram"]) == {"auth", "connection", "build"}
+            assert isinstance(status["talk"], list) and len(status["talk"]) <= 5
+            if args.voice:
+                assert any(any(step.startswith("ready +") for step in session["steps"])
+                           for session in status["talk"]), status["talk"]
+            print("PASS Android device.status with bounded Talk and Telegram diagnostics")
+            if not args.wear and not args.actions:
+                for command in ["heart.get", "steps.get", "sleep.get", "workout.get"]:
+                    request_action(command, command)
+                    result = results.get(timeout=8)
+                    assert result["id"] == command and not result["ok"], command
+                    assert result["error"]["code"] in {"UNAVAILABLE", "PERMISSION_DENIED"}, command
+                    assert "payloadJSON" not in result
+                print("PASS no health payload over gateway with Health Connect permissions denied")
+            if not args.wear:
+                nodes = enter(screen(), "Message", "Unconfirmed")
+                nodes = tap(nodes, "Send")
+                assert find(nodes, "Thinking…") is not None
+                nodes = enter(nodes, "Message", "KeepDraft")
+                before = history_sockets[-1]
+                shell("input", "keyevent", "KEYCODE_HOME")
+                deadline = time.monotonic() + 8
+                while before.protocol.close_code is None and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                assert before.protocol.close_code is not None, "Text socket remained open after Home"
+                assert node_sockets[-1].protocol.close_code is None, "Node should stay connected"
+                history.append(dict(role="assistant", content="Added while away"))
+                shell("am", "start", "-W", "-a", "android.intent.action.MAIN",
+                      "-c", "android.intent.category.LAUNCHER", "-f", "0x10200000",
+                      "-n", package + "/agent.on.demand.android.MainActivity")
+                nodes = screen()
+                assert find(nodes, "Added while away") is not None, [n.get("text") for n in nodes if n.get("text")]
+                assert find(nodes, "KeepDraft") is not None
+                assert history_sockets[-1] is not before and sent_texts == ["Hello", "Unconfirmed"]
+                assert find(nodes, "Unconfirmed") is not None
+                nodes = tap(nodes, "Append to draft")
+                assert any(n.get("class") == "android.widget.EditText" and
+                           n.get("text", "").split() == ["KeepDraft", "Unconfirmed"] for n in nodes), [
+                               n.get("text") for n in nodes if n.get("text")]
+                assert sent_texts == ["Hello", "Unconfirmed"]
+                print("PASS background socket closed, node retained, history refreshed and both drafts recovered without replay")
+                if not args.voice and not args.actions:
+                    reject_once.set()
+                    previous = history_sockets[-1]
+                    node_sockets[-1].close()
+                    assert rejected.wait(12), "No reconnect handshake after simulated outage"
+                    nodes = screen()
+                    assert find(nodes, "Fixture offline") is not None, [n.get("text") for n in nodes if n.get("text")]
+                    nodes = tap(nodes, "Reconnect")
+                    assert history_sockets[-1] is not previous and find(nodes, "Added while away") is not None
+                    assert any(n.get("text", "").split() == ["KeepDraft", "Unconfirmed"] for n in nodes)
+                    assert sent_texts == ["Hello", "Unconfirmed"]
+                    print("PASS Reconnect restarted the rejected node and reloaded the open conversation without replay")
             assert find(studio(launch()), "Reply received") is not None
             if args.actions:
                 request_action("still-off", "maps.navigate", destination="Union Station")
@@ -402,8 +507,9 @@ def gateway_test(nodes):
                 shell("input", "keyevent", "KEYCODE_HOME")
                 expect_failure("background", "FOREGROUND_REQUIRED")
                 print("PASS saved modes, Back dismissal, timeout and background cancellation")
-            assert node_logins == [{"bootstrapToken": "fixture"}, {"deviceToken": "fixture-node"}]
-            assert len(history) == 3
+            retries = 2 if not (args.wear or args.voice or args.actions) else 0
+            assert node_logins == [{"bootstrapToken": "fixture"}] + [{"deviceToken": "fixture-node"}] * (1 + retries), node_logins
+            assert len(history) == (3 if args.wear else 4) and sent_texts == (["Hello"] if args.wear else ["Hello", "Unconfirmed"])
             print("PASS gateway pairing, direct chat, saved grants and history after cold launch")
         finally:
             shell("am", "force-stop", package)
@@ -419,6 +525,22 @@ width, height = map(int, re.findall(rb"(\d+)x(\d+)", shell("wm", "size"))[-1])
 if args.gateway:
     gateway_test(nodes)
     raise SystemExit(0)
+# The Android share sheet must never route shared text as a command.
+share = ["am", "start", "-W", "-a", "android.intent.action.SEND", "-t", "text/plain",
+         "-p", package, "--el", "telegram.chat", "123", "--es", "android.intent.extra.TEXT"]
+shell("am", "force-stop", package)
+shell(*share, "SharedOne")
+nodes = screen()
+assert find(nodes, "Choose a Telegram chat to review") is not None
+assert find(nodes, "SharedOne") is not None and find(nodes, "Add to draft") is None
+shell(*share, "SharedTwo")
+nodes = screen()
+assert find(nodes, "SharedOne") is not None
+nodes = tap(nodes, "Dismiss share")
+assert find(nodes, "SharedTwo") is not None and find(nodes, "SharedOne") is None
+nodes = tap(nodes, "Dismiss share")
+assert find(nodes, "SharedTwo") is None and find(nodes, "Gateway setup") is not None
+print("PASS cold and warm shared text review, ordering and dismissal")
 for tab, title in [("Talk", "Tap or hold to talk"), ("Chats", "Gateway setup"),
                    ("Connect Telegram", "Sign in to Telegram"), ("Settings", "Agent May Access")]:
     nodes = tap(nodes, tab)

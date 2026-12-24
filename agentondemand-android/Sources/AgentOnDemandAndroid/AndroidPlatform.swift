@@ -87,6 +87,14 @@ public final class AndroidPlatform {
         AndroidDeviceBridge.requestRuntimePermissions()
     }
 
+    public func focusSummary() -> String {
+        AndroidDeviceBridge.focusSummary(ProcessInfo.processInfo.androidContext)
+    }
+
+    public func altitudeSummary() -> String {
+        AndroidDeviceBridge.altitudeSummary(ProcessInfo.processInfo.androidContext)
+    }
+
     public func batterySummary() -> String {
         AndroidDeviceBridge.batterySummary(ProcessInfo.processInfo.androidContext)
     }
@@ -153,6 +161,10 @@ public final class AndroidPlatform {
         AndroidHealthHelper.workoutSummary(ProcessInfo.processInfo.androidContext)
     }
 
+    public func lookupCity(_ lat: Double, _ lon: Double, _ result: @escaping (String) -> Void) {
+        AndroidDeviceBridge.lookupCity(ProcessInfo.processInfo.androidContext, lat, lon, result)
+    }
+
     public func forecast(_ result: @escaping (String) -> Void) {
         AndroidWeather.forecast(ProcessInfo.processInfo.androidContext, result)
     }
@@ -203,12 +215,32 @@ public final class AndroidPlatform {
         AndroidTdlibHelper.loadChats(limit, onResult)
     }
 
-    public func tdlibLoadHistory(chatId: Int64, limit: Int, onResult: @escaping (String) -> Void) {
-        AndroidTdlibHelper.loadHistory(chatId, limit, onResult)
+    public func tdlibDeletion(chat: Int64, message: Int64, expected: Int64, action: String, callback: @escaping (String) -> Void) {
+        AndroidTdlibHelper.deletion(chat, message, expected, action, callback)
     }
 
-    public func tdlibSendText(chatId: Int64, text: String) {
-        AndroidTdlibHelper.sendText(chatId, text)
+    public func tdlibReactions(chat: Int64, message: Int64, emoji: String, remove: Bool, callback: @escaping (String) -> Void) {
+        AndroidTdlibHelper.reactions(chat, message, emoji, remove, callback)
+    }
+
+    public func tdlibSearch(chat: Int64, query: String, cursor: String, callback: @escaping (String) -> Void) {
+        AndroidTdlibHelper.searchMessages(chat, query, cursor, callback)
+    }
+
+    public func tdlibLoadHistory(chatId: Int64, before: Int64, limit: Int, onResult: @escaping (String) -> Void) {
+        AndroidTdlibHelper.loadHistory(chatId, before, limit, onResult)
+    }
+
+    public func tdlibTapButton(chat: Int64, message: Int64, row: Int, column: Int, key: String) {
+        AndroidTdlibHelper.tapButton(chat, message, row, column, key)
+    }
+
+    public func copyMessage(_ text: String) {
+        AndroidDeviceBridge.copyMessage(ProcessInfo.processInfo.androidContext, text)
+    }
+
+    public func tdlibSendText(chatId: Int64, text: String, replyId: Int64, completed: @escaping (Bool) -> Void) {
+        AndroidTdlibHelper.sendText(chatId, text, replyId, completed)
     }
 
     public func tdlibFetchFile(id: Int, result: @escaping (String) -> Void) {
@@ -223,8 +255,8 @@ public final class AndroidPlatform {
         AndroidTdlibHelper.setTimer(chat, seconds)
     }
 
-    public func tdlibChoosePhoto(chat: Int64, title: String, allowOnce: Bool) {
-        AndroidDeviceBridge.choosePhoto(chat, title, allowOnce)
+    public func tdlibChoosePhoto(chat: Int64, title: String, allowOnce: Bool, caption: String, accepted: @escaping (String) -> Void) {
+        AndroidDeviceBridge.choosePhoto(chat, title, allowOnce, caption, accepted)
     }
 
     public func tdlibRecord(chat: Int64) -> String {

@@ -33,6 +33,16 @@ let logger: Logger = Logger(subsystem: "com.doctordurant.agentondemand.android",
         }
     }
 
+    /* SKIP @bridge */public func reviewSharedText(_ text: String) {
+        Task { @MainActor in
+            let model = AppViewModel.shared
+            guard !model.isWatch else { return }
+            model.pendingChat = nil
+            model.pendingShares.append(text)
+            model.selectedTab = "chats"
+        }
+    }
+
     /* SKIP @bridge */public func openDestination(_ destination: String) {
         Task { @MainActor in
             let model = AppViewModel.shared
@@ -50,6 +60,7 @@ let logger: Logger = Logger(subsystem: "com.doctordurant.agentondemand.android",
         logger.debug("AgentOnDemand Android onResume")
         Task { @MainActor in
             AppViewModel.shared.actionReview.foreground = true
+            AppViewModel.shared.resumePhoneChat()
             if AppViewModel.shared.isAutoConnect,
                (AppViewModel.shared.nodeStatus == .idle || AppViewModel.shared.nodeStatus == .error),
                (!AppViewModel.shared.gatewayURL.isEmpty || !AppViewModel.shared.remoteURL.isEmpty) {
@@ -70,6 +81,7 @@ let logger: Logger = Logger(subsystem: "com.doctordurant.agentondemand.android",
 
     /* SKIP @bridge */public func onStop() {
         logger.debug("AgentOnDemand Android onStop")
+        Task { @MainActor in AppViewModel.shared.suspendPhoneChat() }
     }
 
     /* SKIP @bridge */public func onDestroy() {

@@ -26,21 +26,27 @@ public final class OpenClawChat {
     private var authenticated = false
     private var sendID: String?
     private var pendingText: String?
+    private var gatewayIdentity: String?
     private var canWrite = true
 
     public init() {}
 
     public func start(agentID: String, client: WebSocketTransport, writable: Bool,
+                      gateway: String? = nil,
                       parameters: @escaping (String) -> [String: Any]?,
                       connect: (WebSocketTransport) -> Void) {
+        let key = OpenClawVoiceRouting.conversationKey(agentID: agentID)
+        let recover = gateway != nil && gateway == gatewayIdentity && sessionKey == key
+        let unsent = recover ? (pendingText ?? failedDraft) : nil
         close()
-        error = nil
         let id = agentID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else {
             fail("Choose a valid gateway agent ID.")
             return
         }
-        sessionKey = OpenClawVoiceRouting.conversationKey(agentID: id)
+        sessionKey = key
+        gatewayIdentity = gateway
+        failedDraft = unsent
         canWrite = writable
         self.client = client
         client.onClose = { [weak self, weak client] reason in
@@ -56,8 +62,20 @@ public final class OpenClawChat {
         connect(client)
     }
 
+    /// Backgrounding ends the text socket. An unacknowledged request may already
+    /// be in gateway history, so only the user can choose to restore the text.
+    public func suspend() {
+        if let pendingText { failedDraft = pendingText }
+        disconnect()
+        messages = []
+        error = nil
+    }
+
+    public func discardFailedDraft() { failedDraft = nil }
+
     public func close() {
         disconnect()
+        gatewayIdentity = nil
         messages = []
         failedDraft = nil
         error = nil
@@ -189,6 +207,8 @@ public final class OpenClawChat {
         let message = Self.text(payload["message"] as? [String: Any] ?? [:])
         switch payload["state"] as? String {
         case "delta":
+            // A matching stream already establishes receipt, even before the RPC response.
+            pendingText = nil
             if let message { reply = message }
             armTimeout(120)
         case "final":

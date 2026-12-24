@@ -23,15 +23,15 @@ struct MessageView: View {
                 
             case .voiceNote(let voiceModel):
                 MessageBubbleView(model: self.model) {
-                    VoiceNoteView(
-                        model: voiceModel,
-                        isOutgoing: self.model.isOutgoing
-                    )
+                    VStack(alignment: .leading, spacing: 4) {
+                        VoiceNoteView(model: voiceModel, isOutgoing: self.model.isOutgoing)
+                        if let caption = voiceModel.caption { Text(caption) }
+                    }
                 }
                 
-            case .photo(let photo, let caption):
+            case .photo(let photo, let spoiler, let caption):
                 MessageBubbleView(model: self.model, style: .fullScreen(caption: caption ?? "")) {
-                    TelegramMessagePhoto(photo: photo)
+                    TelegramMessagePhoto(photo: photo, spoiler: spoiler)
                 }
 
             case .stickerImage(let stickerModel):
@@ -50,7 +50,12 @@ struct MessageView: View {
                 
             case .video(let videoModel):
                 MessageBubbleView(model: self.model, style: .fullScreen(caption: videoModel.caption ?? "")) {
-                    VideoPlayerView(model: videoModel)
+                    if let file = videoModel.spoilerID {
+                        TelegramMediaCover(label: "Reveal video") { VideoPlayerView(model: videoModel) }
+                            .id(file)
+                    } else {
+                        VideoPlayerView(model: videoModel)
+                    }
                 }
 
             case .location(let locationModel):
@@ -91,7 +96,7 @@ struct MessageModel: Identifiable {
     enum MessageContent {
         case text(AttributedString)
         case voiceNote(model: VoiceNoteModel)
-        case photo(photo: Photo, caption: String?)
+        case photo(photo: Photo, spoiler: Bool, caption: AttributedString?)
         case video(model: VideoModel)
         case stickerImage(model: StickerImageModel)
         case location(model: LocationModel)

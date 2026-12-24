@@ -4,10 +4,15 @@ import TDLibKit
 /// Keep the decoded photo and its retry state local to this message bubble.
 struct TelegramMessagePhoto: View {
     let photo: Photo
+    var spoiler = false
 
     var body: some View {
-        PhotoContent(photo: photo)
-            .id(photo.sizes.map { $0.photo.id })
+        if spoiler {
+            TelegramMediaCover(label: "Reveal photo") { PhotoContent(photo: photo) }
+                .id(photo.sizes.map { $0.photo.id })
+        } else {
+            PhotoContent(photo: photo).id(photo.sizes.map { $0.photo.id })
+        }
     }
 
     private struct PhotoContent: View {
@@ -71,6 +76,24 @@ struct TelegramMessagePhoto: View {
                         ProgressView().accessibilityLabel("Loading photo")
                     }
                 }
+        }
+    }
+}
+
+/// Defer creating the downloader or player until the person opens the spoiler.
+struct TelegramMediaCover<Content: View>: View {
+    let label: String
+    @ViewBuilder let content: () -> Content
+    @State private var revealed = false
+
+    var body: some View {
+        if revealed {
+            content()
+        } else {
+            Button { revealed = true } label: {
+                Label(label, systemImage: "eye.slash")
+            }
+            .buttonStyle(.bordered)
         }
     }
 }

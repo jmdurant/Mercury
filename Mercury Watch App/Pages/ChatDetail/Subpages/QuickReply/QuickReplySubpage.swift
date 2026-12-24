@@ -33,14 +33,31 @@ struct QuickReplySubpage: View {
         ("questionmark.circle", "What's up?", "What's up?"),
     ]
 
+    @State private var sending = false
+    @State private var failed = false
+
+    private func send(_ text: String) {
+        guard !sending else { return }
+        sending = true
+        Task { @MainActor in
+            defer { sending = false }
+            do {
+                try await sendService.sendTextMessage(text)
+                HapticService.messageSent()
+                isPresented = false
+            } catch {
+                HapticService.actionFailed()
+                failed = true
+            }
+        }
+    }
+
     var body: some View {
         List {
             Section("Quick Reply") {
                 ForEach(quickReplies, id: \.1) { icon, label, message in
                     Button {
-                        sendService.sendTextMessage(message)
-                        HapticService.messageSent()
-                        isPresented = false
+                        send(message)
                     } label: {
                         Label(label, systemImage: icon)
                     }
@@ -58,9 +75,7 @@ struct QuickReplySubpage: View {
                 } else {
                     ForEach(statusMessages) { status in
                         Button {
-                            sendService.sendTextMessage(status.message)
-                            HapticService.messageSent()
-                            isPresented = false
+                            send(status.message)
                         } label: {
                             Label {
                                 VStack(alignment: .leading) {
@@ -78,6 +93,10 @@ struct QuickReplySubpage: View {
                     }
                 }
             }
+        }
+        .disabled(sending)
+        .alert("Telegram couldn’t send this reply", isPresented: $failed) {
+            Button("OK", role: .cancel) {}
         }
         .listStyle(.carousel)
         .navigationTitle("Quick Reply")

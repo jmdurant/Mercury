@@ -76,6 +76,7 @@ struct VideoPlayerView: View {
 struct VideoModel {
     var thumbnail: UIImage?
     var autoplay: Bool  // true for GIFs/animations, false for videos
-    var caption: String?
+    var spoilerID: Int? = nil
+    var caption: AttributedString?
     let getVideoURL: () async -> URL?
 }

@@ -259,6 +259,14 @@ struct AgentRegression {
               "Basic device info should not include sensor data")
         check(StatusDataService.calls.isEmpty, "Basic info must not query sensors")
         print("PASS: iPhone device.info over node.invoke with health access disabled")
+        let statusReply = await invoke(original, "device.status")
+        let statusData = Data((statusReply["payloadJSON"] as? String ?? "").utf8)
+        let status = try! JSONSerialization.jsonObject(with: statusData) as! [String: Any]
+        check(status["talk"] is [[String: Any]] && status["telegram"] is [String: String],
+              "Device status includes safe connection diagnostics")
+        check(StatusDataService.calls == ["buildBatteryStatus"], "Device status may only read the battery")
+        StatusDataService.calls.removeAll()
+        print("PASS: iPhone device.status over node.invoke")
 
         consent(true)
         let review = DeviceActionReview.shared

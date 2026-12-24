@@ -7,16 +7,26 @@
 
 import SwiftUI
 import TDLibKit
+import AgentCore
 
 @Observable
 class MessageOptionsViewModel {
     
     var emojis: [String] = []
-    var selectedEmoji: String? = nil
+    var chosen = Set<String>()
+    var reacting = false
+    var reactionFailed = false
+    var reactionLoadFailed = false
     var showReportMessageOptions: Bool = false
     var showDeleteConfirmation: Bool = false
     var showMessageInfo: Bool = false
-    var canDeleteForEveryone: Bool = false
+    private var sharePermitted = false
+    private var shareableContent = false
+    var canShare: Bool {
+        guard let type = model.chatType else { return false }
+        if case .chatTypeSecret = type { return false }
+        return sharePermitted && shareableContent
+    }
     var onReply: (() -> Void)?
     var messageInfo: MessageInfoData?
     var shareText: String?
@@ -40,35 +50,23 @@ class MessageOptionsViewModel {
         self.onReply = onReply
         Task.detached(priority: .high) {
             await self.getReactions()
-            await self.getSelectedEmoji()
-            await self.checkCanDelete()
+            await self.loadSharePermission()
+            await self.checkShareProperties()
         }
     }
     
-    fileprivate func getReactions() async {
-        
-        let chatId = model.chatId
-        let messageId = model.messageId
-        
-        let reactions = try? await TDLibManager.shared.client?.getMessageAvailableReactions(
-            chatId: chatId,
-            messageId: messageId,
-            rowSize: 4
-        )
-        
-        let availableEmojis = reactions?.topReactions.map { reaction in
-            if case .reactionTypeEmoji(let emojiReaction) = reaction.type {
-                return emojiReaction.emoji
-            }
-            return "?"
-        }
-        
-        await MainActor.run {
-            self.emojis = availableEmojis ?? []
+    @MainActor func getReactions() async {
+        reactionLoadFailed = false
+        do {
+            let choices = try await model.sendService.reactionOptions(chatId: model.chatId, messageId: model.messageId)
+            chosen = Set(choices.filter(\.chosen).map(\.emoji))
+            emojis = choices.map(\.emoji)
+        } catch {
+            reactionLoadFailed = true
         }
     }
-    
-    fileprivate func getSelectedEmoji() async {
+
+    fileprivate func loadSharePermission() async {
         
         let chatId = model.chatId
         let messageId = model.messageId
@@ -80,39 +78,31 @@ class MessageOptionsViewModel {
                 messageId: messageId
             ) else { return }
             
-            let reactions = message.interactionInfo?.reactions?.reactions
-            let chosenReaction =  reactions?.first(where: { $0.isChosen })
-            
-            if case .reactionTypeEmoji(let type) = chosenReaction?.type {
-                await MainActor.run {
-                    self.selectedEmoji = type.emoji
-                }
+            await MainActor.run {
+                self.shareableContent = message.canBeSaved && !message.hidesPreview && !message.protectAttachment && !message.mediaSpoiler
             }
-            
         } catch {
             self.logger.log(error, level: .error)
         }
     }
     
-    func sendReaction(_ emoji: String) async {
-        
-        let chatId = model.chatId
-        let messageId = model.messageId
-        
-        WKInterfaceDevice.current().play(.click)
-        await MainActor.run {
-            self.selectedEmoji = emoji
+    @MainActor func sendReaction(_ emoji: String) async -> Bool {
+        guard !reacting, emojis.contains(emoji) else { return false }
+        reacting = true
+        defer { reacting = false }
+        do {
+            try await model.sendService.changeReaction(chatId: model.chatId, messageId: model.messageId,
+                                                       emoji: emoji, remove: chosen.contains(emoji))
+            WKInterfaceDevice.current().play(.click)
+            return true
+        } catch {
+            reactionFailed = true
+            HapticService.actionFailed()
+            return false
         }
-        
-        model.sendService.sendReaction(
-            emoji,
-            chatId: chatId,
-            messageId: messageId
-        )
-        
     }
-    
-    fileprivate func checkCanDelete() async {
+
+    fileprivate func checkShareProperties() async {
         do {
             guard let properties = try await TDLibManager.shared.client?.getMessageProperties(
                 chatId: model.chatId,
@@ -120,24 +110,10 @@ class MessageOptionsViewModel {
             ) else { return }
 
             await MainActor.run {
-                self.canDeleteForEveryone = properties.canBeDeletedForAllUsers
+                self.sharePermitted = properties.canBeSaved
             }
         } catch {
             logger.log(error, level: .error)
-        }
-    }
-
-    func deleteMessage(forEveryone: Bool) {
-        Task {
-            do {
-                try await TDLibManager.shared.client?.deleteMessages(
-                    chatId: model.chatId,
-                    messageIds: [model.messageId],
-                    revoke: forEveryone
-                )
-            } catch {
-                logger.log(error, level: .error)
-            }
         }
     }
 
@@ -146,21 +122,22 @@ class MessageOptionsViewModel {
     }
 
     func loadShareContent() {
+        guard canShare else { return }
         Task {
             do {
                 guard let message = try await TDLibManager.shared.client?.getMessage(
                     chatId: model.chatId,
                     messageId: model.messageId
-                ) else { return }
+                ), message.canBeSaved, !message.hidesPreview, !message.protectAttachment, !message.mediaSpoiler else { return }
 
                 await MainActor.run {
                     switch message.content {
                     case .messageText(let msg):
-                        self.shareText = msg.text.text
+                        self.shareText = msg.text.visibleText
                         self.showShareSheet = true
 
                     case .messagePhoto(let msg):
-                        self.shareText = msg.caption.text.isEmpty ? nil : msg.caption.text
+                        self.shareText = msg.caption.text.isEmpty ? nil : msg.caption.visibleText
                         Task {
                             if let photo = msg.photo.lowRes,
                                let image = await FileService.getImage(for: photo) {
@@ -172,7 +149,7 @@ class MessageOptionsViewModel {
                         }
 
                     case .messageVideo(let msg):
-                        self.shareText = msg.caption.text.isEmpty ? nil : msg.caption.text
+                        self.shareText = msg.caption.text.isEmpty ? nil : msg.caption.visibleText
                         Task {
                             if let url = await FileService.getFilePath(for: msg.video.video) {
                                 await MainActor.run {
@@ -342,7 +319,7 @@ class MessageOptionsViewModelMock: MessageOptionsViewModel {
                        "🤯", "😢", "😭", "🗿"]
     }
     
-    override func getSelectedEmoji() async {}
+    override func loadSharePermission() async {}
     override func reportMessage(_ reason: ReportReason) {
         self.showReportMessageOptions = false
     }

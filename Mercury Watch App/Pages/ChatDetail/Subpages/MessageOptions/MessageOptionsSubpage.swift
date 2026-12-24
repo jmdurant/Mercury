@@ -34,10 +34,7 @@ struct MessageOptionsSubpage: View {
                 ForEach(vm.emojis, id: \.self) { emoji in
                     Button(action: {
                         Task {
-                            await vm.sendReaction(emoji)
-                            await MainActor.run {
-                                isPresented = false
-                            }
+                            if await vm.sendReaction(emoji) { isPresented = false }
                         }
                     }, label: {
                         Text(emoji)
@@ -45,14 +42,20 @@ struct MessageOptionsSubpage: View {
                             .background {
                                 RoundedRectangle(cornerRadius: 10)
                                     .fill(.white.opacity(0.2))
-                                    .opacity(vm.selectedEmoji == emoji ? 1 : 0)
+                                    .opacity(vm.chosen.contains(emoji) ? 1 : 0)
                                     
                             }
                     })
+                    .accessibilityLabel((vm.chosen.contains(emoji) ? "Remove " : "React with ") + emoji)
+                    .disabled(vm.reacting)
                     .buttonStyle(PlainButtonStyle())
                 }
             }
             .padding(.horizontal)
+            .alert("Telegram couldn’t change this reaction.", isPresented: $vm.reactionFailed) { Button("OK") {} }
+            if vm.reactionLoadFailed {
+                Button("Retry reactions") { Task { await vm.getReactions() } }
+            }
             
             Divider()
                 .padding(.vertical, 4)
@@ -64,10 +67,12 @@ struct MessageOptionsSubpage: View {
                 Label("Reply", systemImage: "arrowshape.turn.up.left.fill")
             }
 
-            Button {
-                vm.loadShareContent()
-            } label: {
-                Label("Share", systemImage: "square.and.arrow.up")
+            if vm.canShare {
+                Button {
+                    vm.loadShareContent()
+                } label: {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
             }
 
             Button {
@@ -116,18 +121,12 @@ struct MessageOptionsSubpage: View {
                 MessageInfoView(info: info)
             }
         }
-        .confirmationDialog("Delete Message", isPresented: $vm.showDeleteConfirmation) {
-            Button("Delete for Me", role: .destructive) {
-                vm.deleteMessage(forEveryone: false)
+        .sheet(isPresented: $vm.showDeleteConfirmation) {
+            TelegramDeleteSheet(service: vm.model.sendService, chat: vm.model.chatId, message: vm.model.messageId,
+                                close: { vm.showDeleteConfirmation = false }, accepted: {
+                vm.showDeleteConfirmation = false
                 isPresented = false
-            }
-            if vm.canDeleteForEveryone {
-                Button("Delete for Everyone", role: .destructive) {
-                    vm.deleteMessage(forEveryone: true)
-                    isPresented = false
-                }
-            }
-            Button("Cancel", role: .cancel) {}
+            })
         }
         .sheet(isPresented: $vm.showReportMessageOptions) {
             List {

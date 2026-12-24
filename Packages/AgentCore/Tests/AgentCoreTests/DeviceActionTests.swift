@@ -39,11 +39,22 @@ final class DeviceActionTests: XCTestCase {
         await expect(.disabled) { try await review.request(launch) }
     }
 
+    func testAltitudeAndFocusQuestionsAreReadOnly() {
+        XCTAssertEqual(AgentReadQuery.command(for: "Is Do Not Disturb on?"), "#focus")
+        XCTAssertEqual(AgentReadQuery.command(for: "What’s my altitude?"), "#altitude")
+        XCTAssertNil(AgentReadQuery.command(for: "Turn on Do Not Disturb"))
+        XCTAssertNil(AgentReadQuery.command(for: "What is my elevation? #open https://example.org"))
+        for alias in ["#alt", "#altitude"] {
+            XCTAssertEqual(AgentTrustPolicy.requiredConsents(for: alias), [.location])
+        }
+    }
+
     func testNaturalQuestionsKeepCategoryChecks() {
         for (question, category) in [("How many steps today?", AgentConsent.health),
                                      ("Where am I?", .location), ("What’s on my calendar?", .calendar),
                                      ("What was my last workout?", .health), ("What’s the weather?", .location),
-                                     ("What are my reminders?", .calendar)] {
+                                     ("When am I free?", .calendar), ("Am I free now?", .calendar),
+                                     ("When is my next meeting?", .calendar), ("What are my reminders?", .calendar)] {
             let cmd = AgentReadQuery.command(for: question)
             XCTAssertTrue(AgentTrustPolicy.requiredConsents(for: cmd ?? "").contains(category))
         }

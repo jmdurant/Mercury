@@ -24,7 +24,14 @@ struct MessageRow: Identifiable {
     let voiceFile: File?
     let voiceDuration: Int
     let buttonRows: [[InlineKeyboardButton]]
+    var reactions: [TelegramReaction] = []
+    var replyToID: Int64?
+    var canReply = false
+    var deliveryFailed = false
     var protectedMedia = false
+    var canCopy = false
+    var mediaSpoiler = false
+    var codeBlocks: [MessageSegment.Preformatted] = []
 }
 
 @Observable
@@ -32,7 +39,12 @@ final class ChatDetailStore: TDLibManagerProtocol {
 
     let chatId: Int64
     var messages: [MessageRow] = []
-    private var deleted = Set<Int64>()
+    @ObservationIgnored weak var activeSearch: TelegramSearch?
+    private(set) var deleted = Set<Int64>()
+    private var historyCursor: Int64 = 0
+    var loadingHistory = false
+    var historyEnded = false
+    var historyFailed = false
     var sendService: SendMessageService?
     var autoDelete = 0
     var privacyBusy = false
@@ -109,12 +121,20 @@ final class ChatDetailStore: TDLibManagerProtocol {
             Task { @MainActor in updateSecret(event.secretChat) }
         case .updateNewMessage(let m) where m.message.chatId == chatId:
             Task { @MainActor in upsert(m.message) }
+        case .updateMessageInteractionInfo(let u) where u.chatId == chatId:
+            Task { @MainActor in
+                if let index = messages.firstIndex(where: { $0.id == u.messageId }) {
+                    messages[index].reactions = SendMessageService.reactions(u.interactionInfo)
+                }
+            }
         case .updateMessageContent(let u) where u.chatId == chatId:
             // Streaming agent replies (and edits) change content in place.
             Task { @MainActor in updateContent(messageId: u.messageId, content: u.newContent) }
+        case .updateMessageSendFailed(let u) where u.message.chatId == chatId:
+            Task { @MainActor in replaceSentMessage(oldId: u.oldMessageId, with: u.message) }
         case .updateMessageSendSucceeded(let u) where u.message.chatId == chatId:
             Task { @MainActor in replaceSentMessage(oldId: u.oldMessageId, with: u.message) }
-        case .updateDeleteMessages(let u) where u.chatId == chatId && u.isPermanent:
+        case .updateDeleteMessages(let u) where u.chatId == chatId && (u.isPermanent || !u.fromCache):
             let deleted = Set(u.messageIds)
             Task { @MainActor in
                 self.deleted.formUnion(deleted)
@@ -141,15 +161,11 @@ final class ChatDetailStore: TDLibManagerProtocol {
     }
 
     @MainActor private func replaceSentMessage(oldId: Int64, with message: Message) {
-        let built = row(from: message)
-        if let idx = messages.firstIndex(where: { $0.id == oldId }) {
-            messages[idx] = built
-        } else if let idx = messages.firstIndex(where: { $0.id == message.id }) {
-            messages[idx] = built
-        }
+        TelegramDelivery.apply(row(from: message), replacing: oldId, rows: &messages, retired: &deleted)
     }
 
     @MainActor private func updateContent(messageId: Int64, content: MessageContent) {
+        activeSearch?.invalidate(messageId)
         guard let idx = messages.firstIndex(where: { $0.id == messageId }) else { return }
         let old = messages[idx]
         guard !old.protectedMedia else { return }
@@ -163,7 +179,7 @@ final class ChatDetailStore: TDLibManagerProtocol {
             photo: parsed.photo,
             voiceFile: parsed.voiceFile,
             voiceDuration: parsed.voiceDuration,
-            buttonRows: old.buttonRows)   // reply markup isn't in a content edit
+            buttonRows: old.buttonRows, reactions: old.reactions, replyToID: old.replyToID, canReply: old.canReply, deliveryFailed: old.deliveryFailed, canCopy: old.canCopy, mediaSpoiler: content.photoSpoiler, codeBlocks: content.codeBlocks)   // reply markup isn't in a content edit
     }
 
     private static func extractContent(_ content: MessageContent) -> (
@@ -176,14 +192,14 @@ final class ChatDetailStore: TDLibManagerProtocol {
         switch content {
         case .messageText(let msg):
             let attr = msg.text.entities.isEmpty ? nil : msg.text.attributedString
-            return (msg.text.text, attr, nil, nil, 0)
+            return (msg.text.visibleText, attr, nil, nil, 0)
         case .messagePhoto(let msg):
             guard !msg.isSecret else { return ("Disappearing media", nil, nil, nil, 0) }
-            let caption = msg.caption.text
+            let caption = msg.caption.visibleText
             let attr = msg.caption.entities.isEmpty ? nil : msg.caption.attributedString
             return (caption, attr, msg.photo, nil, 0)
         case .messageVoiceNote(let msg):
-            let caption = msg.caption.text
+            let caption = msg.caption.visibleText
             let attr = msg.caption.entities.isEmpty ? nil : msg.caption.attributedString
             return (caption, attr, nil, msg.voiceNote.voice, msg.voiceNote.duration)
         default:
@@ -196,7 +212,11 @@ final class ChatDetailStore: TDLibManagerProtocol {
             return MessageRow(id: m.id, text: "Disappearing media", attributedText: nil,
                               date: Foundation.Date(timeIntervalSince1970: TimeInterval(m.date)),
                               isOutgoing: m.isOutgoing, photo: nil, voiceFile: nil, voiceDuration: 0,
-                              buttonRows: [], protectedMedia: true)
+                              buttonRows: [], deliveryFailed: m.deliveryFailed, protectedMedia: true)
+        }
+        var replyToID: Int64?
+        if case .messageReplyToMessage(let reference) = m.replyTo {
+            replyToID = reference.chatId == m.chatId ? reference.messageId : 0
         }
         let parsed = Self.extractContent(m.content)
         return MessageRow(
@@ -208,7 +228,7 @@ final class ChatDetailStore: TDLibManagerProtocol {
             photo: parsed.photo,
             voiceFile: parsed.voiceFile,
             voiceDuration: parsed.voiceDuration,
-            buttonRows: InlineButtonService.buttons(for: m))
+            buttonRows: InlineButtonService.buttons(for: m), reactions: SendMessageService.reactions(m.interactionInfo), replyToID: replyToID, canReply: m.sendingState == nil && m.id != 0, deliveryFailed: m.deliveryFailed, canCopy: m.canBeSaved && !m.hidesPreview, mediaSpoiler: m.mediaSpoiler, codeBlocks: m.content.codeBlocks)
     }
 
     @MainActor func toggleVoicePlayback(for row: MessageRow) {
@@ -327,26 +347,23 @@ final class ChatDetailStore: TDLibManagerProtocol {
                     }
                 } else { regularPeer = await chat.regularPeer() }
             }
-            // getChatHistory returns a TDLib-chosen count that can be far smaller
-            // than `limit` — on the first open of a chat it's often just the last
-            // message. Page older (fromMessageId = oldest so far) until we have a
-            // screenful or reach the top; otherwise the thread only fills in on a
-            // second open.
-            var collected: [Message] = []
-            var fromMessageId: Int64 = 0
-            for _ in 0..<10 {
-                let history = try await TDLibManager.shared.client?.getChatHistory(
-                    chatId: chatId, fromMessageId: fromMessageId, limit: 40, offset: 0, onlyLocal: false)
-                let batch = history?.messages ?? []
-                if batch.isEmpty { break }
-                collected.append(contentsOf: batch)
-                guard collected.count < 30, let oldest = batch.last?.id, oldest != 0 else { break }
-                fromMessageId = oldest
-            }
-            messages = collected.reversed().filter { !deleted.contains($0.id) }.map { row(from: $0) }
+            if historyCursor == 0 { await loadOlder() }
         } catch {
+            historyFailed = true
             LoggerService(ChatDetailStore.self).log(error, level: .error)
         }
+    }
+
+    @MainActor func loadOlder() async {
+        guard !loadingHistory, !historyEnded else { return }
+        loadingHistory = true
+        defer { loadingHistory = false }
+        let page = await TelegramHistory.messages(chat: chatId, before: historyCursor, limit: 40)
+        guard !Task.isCancelled else { return }
+        historyFailed = page.failed
+        historyEnded = page.exhausted
+        historyCursor = page.cursor
+        messages = TelegramDelivery.merge(history: page.rows.map { row(from: $0) }, live: messages, retired: deleted)
     }
 
     // MARK: - Read state (clears the unread badge)
@@ -368,69 +385,15 @@ final class ChatDetailStore: TDLibManagerProtocol {
     }
 }
 
-// MARK: - Markdown / Code-Block Splitter
-
-private enum MessageSegment: Identifiable {
-    case prose(id: Int, text: String)
-    case code(id: Int, language: String, code: String)
-
-    var id: Int {
-        switch self {
-        case .prose(let id, _), .code(let id, _, _): return id
-        }
-    }
-
-    static func parse(_ raw: String) -> [MessageSegment] {
-        guard raw.contains("```") else { return [.prose(id: 0, text: raw)] }
-        let lines = raw.components(separatedBy: "\n")
-        var segments: [MessageSegment] = []
-        var buffer: [String] = []
-        var inCode = false
-        var language = ""
-        var nextId = 0
-
-        func flush() {
-            guard !buffer.isEmpty else { return }
-            let joined = buffer.joined(separator: "\n")
-            if inCode {
-                segments.append(.code(id: nextId, language: language, code: joined))
-            } else {
-                let trimmed = joined.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    segments.append(.prose(id: nextId, text: trimmed))
-                }
-            }
-            nextId += 1
-            buffer.removeAll()
-        }
-
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                if inCode {
-                    flush()
-                    inCode = false
-                    language = ""
-                } else {
-                    flush()
-                    inCode = true
-                    language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                }
-            } else {
-                buffer.append(line)
-            }
-        }
-        flush()
-        return segments.isEmpty ? [.prose(id: 0, text: raw)] : segments
-    }
-}
-
 struct ChatDetailScreen: View {
 
     let title: String
     let canMatchByTitle: Bool
     let canLink: Bool
     @State private var showInboxLink = false
+    @State private var showSearch = false
+    @State private var deletionTarget: MessageRow?
+    @State private var reactionTarget: MessageRow?
     @Bindable private var autoplay = PTTStore.shared
 
     private var groupedAgent: OpenClawNodeService.OCAgent? {
@@ -438,7 +401,10 @@ struct ChatDetailScreen: View {
     }
     @State private var store: ChatDetailStore
     @State private var draft = ""
+    @State private var sendingText = false
+    @State private var replyID: Int64?
     @State private var pickedItem: PhotosPickerItem?
+    @State private var reviewingPhoto = false
     @State private var sendOnce = false
     @State private var confirmSecret = false
     @State private var noteStart: Task<Void, Never>?
@@ -477,6 +443,20 @@ struct ChatDetailScreen: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 8) {
+                        if store.loadingHistory {
+                            ProgressView()
+                        } else if !store.historyEnded {
+                            Button(store.historyFailed ? "Retry history" : "Load older messages") {
+                                let anchor = store.messages.first?.id
+                                Task {
+                                    if store.sendService == nil { await store.load() }
+                                    else { await store.loadOlder() }
+                                    if let anchor, store.messages.first?.id != anchor {
+                                        proxy.scrollTo(anchor, anchor: .top)
+                                    }
+                                }
+                            }
+                        }
                         ForEach(store.messages) { row in
                             VStack(alignment: row.isOutgoing ? .trailing : .leading, spacing: 4) {
                                 HStack {
@@ -502,7 +482,7 @@ struct ChatDetailScreen: View {
                 .onChange(of: store.messages.last?.text) { _, _ in
                     if didInitialScroll && isNearBottom { scrollToBottom(proxy, animated: true) }
                 }
-                .onChange(of: store.messages.count) { _, _ in
+                .onChange(of: store.messages.last?.id) { _, _ in
                     // Always follow your own sent messages; otherwise only when near bottom.
                     if !didInitialScroll || isNearBottom || store.messages.last?.isOutgoing == true {
                         scrollToBottom(proxy, animated: didInitialScroll)
@@ -535,7 +515,21 @@ struct ChatDetailScreen: View {
                     Button("Next photo or voice note sends once · Cancel") { sendOnce = false }
                         .font(.caption).disabled(store.isRecording || pickedItem != nil)
                 }
-                composeBar.disabled(store.sendService == nil || pickedItem != nil)
+                if let replyID {
+                    let target = store.messages.first { $0.id == replyID && $0.canReply }
+                    HStack {
+                        Image(systemName: "arrowshape.turn.up.left.fill")
+                        if let target {
+                            Text(verbatim: target.text.isEmpty || target.mediaSpoiler || !canCopy(target) ? "Replying to message" : target.text)
+                                .lineLimit(1)
+                        } else {
+                            Text("Message unavailable. Cancel reply to send separately.")
+                        }
+                        Spacer()
+                        Button("Cancel reply") { self.replyID = nil }.disabled(sendingText)
+                    }.font(.caption).padding(.horizontal)
+                }
+                composeBar.disabled(store.sendService == nil || pickedItem != nil || sendingText)
             }
         }
         .navigationTitle(store.secret ? "🔒 " + title : title)
@@ -548,6 +542,29 @@ struct ChatDetailScreen: View {
             Button("OK") {}
         } message: { Text(store.privacyError ?? "") }
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $deletionTarget) { row in
+            if let service = store.sendService, !store.deleted.contains(row.id) {
+                TelegramDeleteSheet(service: service, chat: store.chatId, message: row.id,
+                                    close: { deletionTarget = nil }, accepted: { deletionTarget = nil })
+                    .presentationDetents([.medium, .large])
+            } else {
+                Text("Message unavailable")
+            }
+        }
+        .sheet(item: $reactionTarget) { row in
+            if let service = store.sendService, !store.deleted.contains(row.id) {
+                PhoneReactions(service: service, chat: store.chatId, message: row.id)
+                    .presentationDetents([.medium, .large])
+            } else {
+                Text("Message unavailable")
+            }
+        }
+        .sheet(isPresented: $showSearch) {
+            NavigationStack {
+                TelegramSearchList(search: .apple(chat: store.chatId, secret: store.secret), deleted: store.deleted) { store.activeSearch = $0 }
+                    .toolbar { Button("Done") { showSearch = false } }
+            }
+        }
         .sheet(isPresented: $showInboxLink) {
             NavigationStack {
                 InboxLinkOptions(chatID: store.chatId)
@@ -588,6 +605,8 @@ struct ChatDetailScreen: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button("Search messages", systemImage: "magnifyingglass") { showSearch = true }
+                        .disabled(store.sendService == nil || store.isRecording)
                     if store.allowAutomation {
                         Toggle("Auto-play voice messages", systemImage: "speaker.wave.2",
                                isOn: $autoplay[store.chatId])
@@ -632,9 +651,23 @@ struct ChatDetailScreen: View {
             store.closeChat()
         }
         .onChange(of: pickedItem) { _, item in
-            guard let item else { return }
-            Task { await sendPickedPhoto(item) }
+            reviewingPhoto = item != nil
         }
+        .sheet(isPresented: $reviewingPhoto, onDismiss: { pickedItem = nil }) {
+            if let item = pickedItem, let service = store.sendService {
+                TelegramPhotoReview(item: item, service: service, title: title, initialCaption: draft,
+                                    requiresOnce: sendOnce) { original in
+                    if draft == original { draft = "" }
+                    sendOnce = false
+                }
+            } else {
+                Text("Chat unavailable")
+            }
+        }
+    }
+
+    private func canCopy(_ row: MessageRow) -> Bool {
+        row.canCopy && store.sendService != nil && !store.secret
     }
 
     // MARK: - Message Bubble
@@ -642,14 +675,36 @@ struct ChatDetailScreen: View {
     @ViewBuilder
     private func messageBubble(for row: MessageRow) -> some View {
         VStack(alignment: row.isOutgoing ? .trailing : .leading, spacing: 6) {
+            if let original = row.replyToID {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrowshape.turn.up.left.fill")
+                    if original != 0, let source = store.messages.first(where: { $0.id == original }),
+                       canCopy(source), !source.mediaSpoiler, !source.text.isEmpty {
+                        Text(verbatim: source.text).lineLimit(2)
+                    } else {
+                        Text("Reply to message")
+                    }
+                }.font(.caption).opacity(0.85)
+            }
             if let photo = row.photo {
-                TelegramMessagePhoto(photo: photo)
+                TelegramMessagePhoto(photo: photo, spoiler: row.mediaSpoiler)
             }
             if row.voiceFile != nil {
                 voiceNoteView(for: row)
             }
             if !row.text.isEmpty {
                 richTextView(for: row)
+            }
+            if !row.reactions.isEmpty {
+                Button { reactionTarget = row } label: {
+                    Text(verbatim: row.reactions.map(\.label).joined(separator: "   "))
+                        .font(.caption.bold()).multilineTextAlignment(.leading)
+                }.buttonStyle(.plain)
+            }
+            if row.deliveryFailed {
+                Label("Not delivered", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.bold())
+                    .foregroundStyle(.white)
             }
             Text(row.date.formatted(date: .omitted, time: .shortened))
                 .font(.caption2)
@@ -660,9 +715,22 @@ struct ChatDetailScreen: View {
         .background(row.isOutgoing ? Color.blue : Color(.secondarySystemBackground),
                     in: RoundedRectangle(cornerRadius: 16))
         .foregroundStyle(row.isOutgoing ? .white : .primary)
-        .textSelection(.enabled)
+        .modifier(TelegramSelection(allowed: canCopy(row)))
         .contextMenu {
-            if !row.text.isEmpty {
+            if row.canReply && store.secretStatus == nil {
+                Button { reactionTarget = row } label: {
+                    Label("React", systemImage: "face.smiling")
+                }.disabled(store.isRecording || store.sendService == nil)
+                Button { replyID = row.id } label: {
+                    Label("Reply", systemImage: "arrowshape.turn.up.left")
+                }.disabled(sendingText || store.isRecording || pickedItem != nil || noteStart != nil)
+            }
+            if row.canReply {
+                Button(role: .destructive) { deletionTarget = row } label: {
+                    Label("Delete…", systemImage: "trash")
+                }.disabled(store.isRecording || store.sendService == nil)
+            }
+            if canCopy(row) && !row.text.isEmpty {
                 Button {
                     UIPasteboard.general.string = row.text
                 } label: {
@@ -702,18 +770,22 @@ struct ChatDetailScreen: View {
 
     @ViewBuilder
     private func richTextView(for row: MessageRow) -> some View {
-        if let attr = row.attributedText, !row.text.contains("```") {
+        if let attr = row.attributedText, row.codeBlocks.isEmpty {
             Text(attr)
                 .tint(row.isOutgoing ? .white : .blue)
         } else {
-            let segments = MessageSegment.parse(row.text)
+            let segments = MessageSegment.parse(row.text, blocks: row.codeBlocks)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(segments) { segment in
                     switch segment {
                     case .prose(_, let text):
-                        markdownText(text, isOutgoing: row.isOutgoing)
+                        if let prose = row.attributedProse(segment, in: segments) {
+                            Text(prose).tint(row.isOutgoing ? .white : .blue)
+                        } else {
+                            markdownText(text, isOutgoing: row.isOutgoing)
+                        }
                     case .code(_, let language, let code):
-                        codeBlockView(language: language, code: code, isOutgoing: row.isOutgoing)
+                        codeBlockView(language: language, code: code, isOutgoing: row.isOutgoing, canCopy: canCopy(row))
                     }
                 }
             }
@@ -729,20 +801,22 @@ struct ChatDetailScreen: View {
             .tint(isOutgoing ? .white : .blue)
     }
 
-    private func codeBlockView(language: String, code: String, isOutgoing: Bool) -> some View {
+    private func codeBlockView(language: String, code: String, isOutgoing: Bool, canCopy: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(language.isEmpty ? "code" : language)
                     .font(.caption2.monospaced())
                     .opacity(0.75)
                 Spacer()
-                Button {
-                    UIPasteboard.general.string = code
-                } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(.caption2)
+                if canCopy {
+                    Button {
+                        UIPasteboard.general.string = code
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
@@ -798,19 +872,21 @@ struct ChatDetailScreen: View {
 
     private var composeBar: some View {
         HStack(spacing: 8) {
-            PhotosPicker(selection: $pickedItem, matching: .images) {
-                Image(systemName: "photo").font(.title3)
+            if replyID == nil && store.sendService?.chat?.permissions.canSendPhotos == true {
+                PhotosPicker(selection: $pickedItem, matching: .images) {
+                    Image(systemName: "photo").font(.title3)
+                }.disabled(store.isRecording || noteStart != nil)
             }
             Menu {
                 ForEach(quickReplies, id: \.self) { reply in
-                    Button(reply) { store.sendService?.sendTextMessage(reply) }
+                    Button(reply) { sendTelegramText(reply, fromDraft: false) }
                 }
             } label: {
                 Image(systemName: "bolt.fill").font(.title3)
             }
             TextField(isVoiceChat ? "Telegram message" : "Message", text: $draft)
                 .textFieldStyle(.roundedBorder)
-            if draft.trimmingCharacters(in: .whitespaces).isEmpty {
+            if replyID == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 // Telegram sends recordings. It never streams to the gateway.
                 Image(systemName: store.isRecording ? "waveform.circle.fill" : "mic.fill")
                     .font(.title2)
@@ -836,33 +912,131 @@ struct ChatDetailScreen: View {
                     )
             } else {
                 Button {
-                    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else { return }
-                    store.sendService?.sendTextMessage(text)
-                    draft = ""
+                    sendTelegramText(draft, fromDraft: true)
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.title2)
                 }
+                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(8)
         .background(.bar)
     }
 
-    private func sendPickedPhoto(_ item: PhotosPickerItem) async {
-        let once = sendOnce
-        let caption = draft
-        defer { pickedItem = nil }
-        guard let data = try? await item.loadTransferable(type: Data.self), let service = store.sendService else { return }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
-        do {
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
-            try await service.sendPhoto(fileURL: url, caption: caption, once: once)
-            if draft == caption { draft = "" }
-            sendOnce = false
-        } catch {
-            try? FileManager.default.removeItem(at: url)
-            store.privacyError = "Telegram could not send this photo."
+    private func sendTelegramText(_ text: String, fromDraft: Bool) {
+        guard !sendingText, let service = store.sendService else { return }
+        let target = replyID
+        if let target, !store.messages.contains(where: { $0.id == target && $0.canReply }) {
+            store.privacyError = "The original message is unavailable. Cancel the reply to send separately."
+            return
+        }
+        sendingText = true
+        Task { @MainActor in
+            defer { sendingText = false }
+            do {
+                try await service.sendTextMessage(text, replyingTo: target)
+                if replyID == target { replyID = nil }
+                if fromDraft && draft == text { draft = "" }
+            } catch {
+                store.privacyError = "Telegram could not send this message. Check the conversation before retrying."
+            }
+        }
+    }
+
+
+}
+
+private struct TelegramSelection: ViewModifier {
+    let allowed: Bool
+    func body(content: Content) -> some View {
+        if allowed { content.textSelection(.enabled) }
+        else { content.textSelection(.disabled) }
+    }
+}
+
+private extension MessageContent {
+    var photoSpoiler: Bool {
+        if case .messagePhoto(let photo) = self { return photo.hasSpoiler }
+        return false
+    }
+}
+
+private extension MessageContent {
+    var codeBlocks: [MessageSegment.Preformatted] {
+        let value: FormattedText
+        switch self {
+        case .messageText(let message): value = message.text
+        case .messagePhoto(let message): value = message.caption
+        case .messageVoiceNote(let message): value = message.caption
+        default: return []
+        }
+        guard !value.containsSpoiler else { return [] }
+        return value.entities.compactMap { entity in
+            let language: String
+            switch entity.type {
+            case .textEntityTypePre: language = ""
+            case .textEntityTypePreCode(let info): language = info.language
+            default: return nil
+            }
+            return .init(offset: entity.offset, length: entity.length, language: language)
+        }
+    }
+}
+
+private extension MessageRow {
+    // Native segments cover the entire original string. Keep links and styled
+    // prose on either side of a copyable block, including repeated text.
+    func attributedProse(_ segment: MessageSegment, in segments: [MessageSegment]) -> AttributedString? {
+        guard let attributedText, !codeBlocks.isEmpty, case .prose(_, let prose) = segment else { return nil }
+        var offset = 0
+        for prior in segments.prefix(segment.id) {
+            switch prior {
+            case .prose(_, let text), .code(_, _, let text): offset += text.utf16.count
+            }
+        }
+        guard let range = Range(NSRange(location: offset, length: prose.utf16.count), in: attributedText) else { return nil }
+        return AttributedString(attributedText[range])
+    }
+}
+
+private struct PhoneReactions: View {
+    let service: SendMessageService
+    @State private var picker: TelegramReactionPicker
+    @Environment(\.dismiss) private var dismiss
+
+    init(service: SendMessageService, chat: Int64, message: Int64) {
+        self.service = service
+        _picker = State(initialValue: TelegramReactionPicker(chat: chat, message: message))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                if let error = picker.error {
+                    Text(error).foregroundStyle(.secondary)
+                    Button("Reload") { Task { await picker.load(service.reactionOptions) } }
+                } else if !picker.busy && picker.choices.isEmpty {
+                    Text("No emoji reactions available")
+                }
+                if picker.busy { ProgressView() }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 72))]) {
+                    ForEach(picker.choices, id: \.emoji) { choice in
+                        Button {
+                            Task {
+                                if await picker.choose(choice, apply: service.changeReaction) { dismiss() }
+                            }
+                        } label: {
+                            Text(verbatim: choice.label).font(.title3).frame(minHeight: 44)
+                        }
+                        .accessibilityLabel((choice.chosen ? "Remove " : "React with ") + choice.emoji)
+                        .disabled(picker.busy)
+                    }
+                }
+            }
+            .padding()
+            .navigationTitle("Reactions")
+            .toolbar { Button("Done") { dismiss() } }
+            .task { await picker.load(service.reactionOptions) }
         }
     }
 }

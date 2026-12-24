@@ -38,6 +38,11 @@ struct ReplyModel {
     var color: Color
     var title: String
     var text: AttributedString
+    var originalID: Int64?
+
+    static var unavailable: ReplyModel {
+        ReplyModel(color: .secondary, title: "Reply", text: "Original unavailable")
+    }
 }
 
 #Preview {

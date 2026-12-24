@@ -40,11 +40,16 @@ extension ChatDetailViewModel {
         let chatId = update.chatId
         let messageIds = update.messageIds
         
-        guard chatId == self.chatId else { return }
-        if update.isPermanent { deletedMessageIDs.formUnion(messageIds) }
+        guard chatId == self.chatId, update.isPermanent || !update.fromCache else { return }
+        deletedMessageIDs.formUnion(messageIds)
         
         withAnimation {
             self.messages.removeAll(where: { messageIds.contains($0.id) })
+            for index in messages.indices {
+                if let original = messages[index].reply?.originalID, messageIds.contains(original) {
+                    messages[index].reply = .unavailable
+                }
+            }
         }
     }
     
@@ -85,55 +90,40 @@ extension ChatDetailViewModel {
     
     @MainActor
     func updateMessageSendFailed(_ update: UpdateMessageSendFailed) {
-        let index = self.messages.firstIndex(where: { $0.id == update.oldMessageId})
-        guard let index, index != -1 else { return }
-        
-        self.messages[index].id = update.message.id
-        self.messages[index].stateStyle = .failed
+        finishSending(update.message, oldID: update.oldMessageId, state: .failed)
     }
-    
+
     @MainActor
     func updateMessageSendSucceeded(_ update: UpdateMessageSendSucceeded) {
-        let index = self.messages.firstIndex(where: { $0.id == update.oldMessageId})
-        guard let index, index != -1 else { return }
-        
-        self.messages[index].id = update.message.id
-        self.messages[index].stateStyle = .delivered
+        finishSending(update.message, oldID: update.oldMessageId, state: .delivered)
     }
-    
-    func updateMessageContentOpened(_ update: UpdateMessageContentOpened) {
-        
-        let messageId = update.messageId
-        
-        guard self.messages.contains(where: { $0.id == messageId })
-        else { return }
-        
-        Task.detached {
-            do {
-                
-                let messageData = try await TDLibManager.shared.client?.getMessage(chatId: self.chatId, messageId: messageId)
-                guard let messageData else { return }
-                
-                let message = await self.messageModelFrom(messageData)
-                
-                await MainActor.run {
-                    let index = self.messages.firstIndex(where: { $0.id == messageId })
-                    guard let index, index != -1 else { return }
-                    
-                    withAnimation {
-                        self.messages[index] = message
-                    }
+
+    @MainActor
+    private func finishSending(_ message: Message, oldID: Int64, state: MessageModel.StateStyle) {
+        guard message.chatId == chatId else { return }
+        if oldID != message.id { deletedMessageIDs.insert(oldID) }
+        guard !deletedMessageIDs.contains(message.id) else { return }
+        if let index = messages.firstIndex(where: { $0.id == message.id }) {
+            messages[index].stateStyle = state
+            if oldID != message.id { messages.removeAll { $0.id == oldID } }
+        } else if let index = messages.firstIndex(where: { $0.id == oldID }) {
+            messages[index].id = message.id
+            messages[index].stateStyle = state
+        } else {
+            // The async conversion of the pending message can finish after this event.
+            Task { @MainActor in
+                var row = await messageModelFrom(message)
+                row.stateStyle = state
+                if !messages.contains(where: { $0.id == row.id }) {
+                    insertMessage(at: .last, message: row)
                 }
-                
-            } catch {
-                self.logger.log(error, level: .error)
             }
         }
     }
-    
+
     @MainActor
     func updateMessageInteractionInfo(_ update: UpdateMessageInteractionInfo) {
-        
+        guard update.chatId == chatId else { return }
         let messageId = update.messageId
         
         let index = self.messages.firstIndex(where: { $0.id == messageId })
@@ -151,35 +141,38 @@ extension ChatDetailViewModel {
     
     func updateMessageContent(messageId: Int64) {
         
-        guard self.messages.contains(where: { $0.id == messageId })
-        else { return }
-        
-        Task.detached {
+        guard messages.contains(where: { $0.id == messageId || $0.reply?.originalID == messageId }) else { return }
+        Task { @MainActor in
             do {
-                
-                let messageData = try await TDLibManager.shared.client?.getMessage(chatId: self.chatId, messageId: messageId)
-                guard let messageData else { return }
-                
-                let message = await self.messageModelFrom(messageData)
-                
-                await MainActor.run {
-                    let index = self.messages.firstIndex(where: { $0.id == messageId })
-                    guard let index, index != -1 else { return }
-                    
-                    withAnimation {
-                        self.messages[index] = message
+                guard let data = try await TDLibManager.shared.client?.getMessage(chatId: chatId, messageId: messageId),
+                      data.chatId == chatId else { return }
+                var row = await messageModelFrom(data)
+                guard !deletedMessageIDs.contains(messageId) else { return }
+                if let target = row.reply?.originalID, deletedMessageIDs.contains(target) {
+                    row.reply = .unavailable
+                }
+                withAnimation {
+                    if let index = messages.firstIndex(where: { $0.id == messageId }) {
+                        messages[index] = row
+                    }
+                    for i in messages.indices where messages[i].reply?.originalID == messageId {
+                        if data.hidesPreview || data.protectAttachment || data.mediaSpoiler ||
+                            !data.canBeSaved || isSecretChat {
+                            messages[i].reply = .unavailable
+                        } else {
+                            messages[i].reply?.text = data.description
+                        }
                     }
                 }
-                
             } catch {
-                self.logger.log(error, level: .error)
+                logger.log(error, level: .error)
             }
         }
     }
-    
+
     @MainActor
     func updateChatReadOutbox(_ update: UpdateChatReadOutbox) {
-        
+        guard update.chatId == chatId else { return }
         let latestReadMessageId = update.lastReadOutboxMessageId
         
         for (index, message) in self.messages.enumerated() {
@@ -192,6 +185,7 @@ extension ChatDetailViewModel {
     }
     
     func updateChatBlockList(_ list: UpdateChatBlockList) {
+        guard list.chatId == chatId else { return }
         self.isChatBlocked = list.blockList != nil
     }
 

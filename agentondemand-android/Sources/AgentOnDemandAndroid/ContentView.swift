@@ -248,7 +248,10 @@ struct SettingsTab: View {
                     }
                 }
 
-                Section("Weather") {
+                Section("Location and weather") {
+                    Toggle("Look up city for Telegram", isOn: $model.allowCityLookup)
+                    Text("On Android 13 or later, Android’s geocoder may receive coordinates rounded to 0.01° for location and status replies. If no city is found, replies use coordinates. Requires Location.")
+                        .font(.caption)
                     Toggle("Allow weather forecasts", isOn: $model.allowForecast)
                     Text("Sends your location rounded to 0.1° to MET Norway (api.met.no) when an agent requests weather. Requires Location.")
                         .font(.caption)
@@ -637,35 +640,66 @@ struct GatewayChatScreen: View {
     private var chat: AppViewModel.ChatState { model.chatState }
     @State var draft = ""
 
+    private func bubble(_ textValue: String, mine: Bool) -> some View {
+        MessageBody(text: textValue, blocks: [], canCopy: true) { id in
+            var text = textValue
+            if let id {
+                guard case let .code(_, _, code)? = MessageSegment.parse(text).first(where: { $0.id == id }) else { return }
+                text = code
+            }
+            #if os(Android)
+            AndroidPlatform.shared.copyMessage(text)
+            #endif
+        }
+            .padding(10)
+            .background(mine ? Color.blue.opacity(0.2) : Color.secondary.opacity(0.14))
+            .cornerRadius(12)
+            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    }
+
+    private func send() {
+        if model.chat.failedDraft == nil, model.chat.send(draft) { draft = "" }
+    }
+
     var body: some View {
         VStack {
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 10) {
+                    LazyVStack(spacing: 10) {
                         ForEach(chat.messages) { message in
-                            Text(message.text)
-                                .padding(10)
-                                .background(message.isUser ? Color.blue.opacity(0.2) : Color.secondary.opacity(0.14))
-                                .cornerRadius(12)
-                                .frame(maxWidth: .infinity, alignment: message.isUser ? .trailing : .leading)
+                            bubble(message.text, mine: message.isUser)
                         }
-                        if !chat.reply.isEmpty { Text(chat.reply) }
-                        else if chat.waiting { ProgressView() }
+                        if !chat.reply.isEmpty { bubble(chat.reply, mine: false) }
+                        else if chat.waiting { ProgressView("Thinking…") }
                         if let error = chat.error {
                             Text(error)
-                            Button("Reconnect") { model.openChat(agentID: agentID) }
-                        } else if !chat.ready { ProgressView() }
+                            Button("Reconnect") { model.reconnectPhoneChat(agentID) }
+                        } else if !chat.ready { ProgressView("Opening chat…") }
                         else if chat.messages.isEmpty { Text("Start a conversation with \(title).") }
                         Color.clear.frame(height: 1).id("end")
                     }.padding()
                 }
-                .onChange(of: chat.messages.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: chat.messages.last?.id) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
                 .onChange(of: chat.reply) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
             }
+            if let failed = chat.failedDraft {
+                VStack(alignment: .leading) {
+                    Text("Delivery unconfirmed. Check history before sending again.").font(.caption)
+                    Text(verbatim: failed).lineLimit(2)
+                    HStack {
+                        Button(draft.isEmpty ? "Restore draft" : "Append to draft") {
+                            guard model.chat.failedDraft == failed else { return }
+                            draft = draft.isEmpty ? failed : draft + "\n" + failed
+                            model.chat.discardFailedDraft()
+                        }
+                        Button("Dismiss") { model.chat.discardFailedDraft() }
+                    }
+                }.padding(.horizontal)
+            }
             HStack {
-                TextField("Message", text: $draft)
-                Button("Send") { if model.chat.send(draft) { draft = "" } }
-                    .disabled(!chat.ready || chat.waiting || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                TextField("Message", text: $draft).textFieldStyle(.roundedBorder).onSubmit(send)
+                Button("Send", action: send)
+                    .disabled(!chat.ready || chat.waiting || chat.failedDraft != nil || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }.padding()
         }
         .navigationTitle(title)
@@ -673,15 +707,12 @@ struct GatewayChatScreen: View {
             ToolbarItem(placement: .automatic) { OpenTalkButton(agentID: agentID, name: title) }
             ToolbarItem(placement: .automatic) { GatewayPrivacyControl() }
         }
-        .onAppear { model.openChat(agentID: agentID) }
-        .onDisappear { model.chat.close() }
+        .onAppear { model.showPhoneChat(agentID) }
+        .onDisappear { model.hidePhoneChat(agentID) }
         .onChange(of: model.conversationAgentID) { previous, next in
             if previous == agentID && next == nil { model.chat.refreshAfterVoice(agentID: agentID) }
         }
-        .onChange(of: chat.failedDraft) { _, text in if let text, draft.isEmpty { draft = text } }
-        .onChange(of: model.nodeStatus) { _, status in
-            if status == .connected { model.openChat(agentID: agentID) }
-        }
+        .onChange(of: model.nodeStatus) { _, _ in model.phoneChatStatusChanged(agentID) }
     }
 }
 

@@ -212,7 +212,7 @@ final class OpenClawNodeService: NSObject {
             return
         }
         let scopes = writable ? ["operator.read", "operator.write"] : ["operator.read"]
-        chat.start(agentID: agentID, client: WSClient(), writable: writable, parameters: { [weak self] nonce in
+        chat.start(agentID: agentID, client: WSClient(), writable: writable, gateway: voiceGatewayIdentity, parameters: { [weak self] nonce in
             self?.operatorParameters(nonce: nonce, credential: auth.value, authField: auth.field, scopes: scopes)
         }) { client in
             if let ep = discoveredEndpoint, let socket = client as? EndpointWebSocketTransport,
@@ -344,7 +344,7 @@ final class OpenClawNodeService: NSObject {
     private let commands = OpenClawWatchHTTP.commands
     #else
     private let commands = [
-        "health.snapshot", "location.get", "battery.get", "device.info",
+        "health.snapshot", "location.get", "battery.get", "device.info", "device.status",
         "heart.get", "steps.get", "sleep.get", "workout.get",
         "calendar.get", "weather.get", "system.notify",
         // relayed to the watch over WatchConnectivity (watch-exclusive sensors)
@@ -1148,7 +1148,7 @@ final class OpenClawNodeService: NSObject {
         case "device.status":
             var status: [String: Any] = ["platform": localPlatform, "app": "AgentOnDemand"]
             if let battery = StatusDataService.buildBatteryStatus() { status["battery"] = battery }
-            status["telegram"] = TelegramDiagnostics.shared.snapshot()
+            status["telegram"] = TelegramDiagnostics.shared.nodeStatus()
             status["talk"] = TalkConnectTimings.shared.snapshot()
             return status
         case "device.info":

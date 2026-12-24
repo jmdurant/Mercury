@@ -196,6 +196,7 @@ struct VoiceNoteView: View {
 }
 
 struct VoiceNoteModel {
+    var caption: AttributedString? = nil
     var isListened: Bool = false
     var getPlayer: () async throws -> PlayerService?
     var onPress: (() -> Void)?

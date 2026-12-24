@@ -40,10 +40,107 @@ def compile_swift(files, executable):
         raise RuntimeError(result.stderr)
 
 
+def telegram_history_tests(tmp):
+    android = source("agentondemand-android/Sources/AgentOnDemandAndroid/ViewModel.swift")
+    loader = """import Foundation
+@MainActor final class HistoryModel {
+    weak var activeSearch: TelegramSearch?
+    var activeChatId: Int64?
+    var activeChatMessages = [TelegramMessageRow]()
+    var deletedMessageIDs = Set<Int64>()
+    var historyRevision = 0
+    var historyCursor: Int64 = 0
+    var historyLoading = false
+    var historyFailed = false
+    var historyEnded = false
+    func finishNote(send: Bool) {}
+    func openTelegramChat""" + section(android, "func openTelegramChat", "func tapTelegramButton") + "}"
+    (tmp / "Loader.swift").write_text(loader)
+    core = ROOT / "Packages/AgentCore/Sources/AgentCore"
+    compile_swift([tmp / "Loader.swift", core / "TelegramDelivery.swift", core / "TelegramHistory.swift", core / "TelegramSearch.swift",
+                   HERE / "TelegramHistoryCases.swift"], tmp / "history")
+    subprocess.run([tmp / "history"], check=True, timeout=10)
+
+
+def telegram_send_tests(tmp):
+    phone = source("ClawWatch iOS/ChatDetailScreen.swift")
+    watch = source("Mercury Watch App/Pages/ChatDetail/ChatDetailViewModel+Interactions.swift")
+    composer = """import Foundation
+@MainActor final class PhoneComposer {
+    let store = PhoneStore()
+    var sendingText = false
+    var replyID: Int64?
+    var draft = ""
+    func sendTelegramText""" + section(phone, "private func sendTelegramText", "\n}\n\nprivate struct TelegramSelection") + """
+}
+@MainActor final class WatchComposer {
+    var deletedMessageIDs = Set<Int64>()
+    var sendService: SendMessageService?
+    var sendingText = false
+    var failedText: String?
+    var failedReplyId: Int64?
+    var showSendFailure = false
+    func submitText""" + section(watch, "func submitText", "func onPressVoiceRecording") + "}"
+    updates = source("Mercury Watch App/Pages/ChatDetail/ChatDetailViewModel+Updates.swift")
+    composer += """
+@MainActor final class PhoneDelivery {
+    var messages: [Message] = []
+    var deleted = Set<Int64>()
+    func row(from message: Message) -> Message { message }
+    func upsert""" + section(phone, "private func upsert", "@MainActor private func updateContent").replace("private func replaceSentMessage", "func replaceSentMessage") + """
+}
+@MainActor final class WatchDelivery {
+    var messages: [Message] = []
+    var deletedMessageIDs = Set<Int64>()
+    let chatId: Int64 = 22
+    enum InsertAt { case last }
+    func messageModelFrom(_ message: Message) async -> Message { message }
+    func insertMessage(at: InsertAt, message: Message) {
+        if !deletedMessageIDs.contains(message.id) { messages.append(message) }
+    }
+    func finishSending""" + section(updates, "private func finishSending", "func updateMessageInteractionInfo") + """
+    func updateMessageInteractionInfo""" + section(updates, "func updateMessageInteractionInfo", "func updateMessageContent(messageId") + """
+    func reactionsModelFrom(_ values: [String]) -> [String] { values }
+    var isChatBlocked = false
+    func updateChatReadOutbox""" + section(updates, "func updateChatReadOutbox", "    @MainActor\n    func updateSecretChatState") + "}"
+    android = source("agentondemand-android/Sources/AgentOnDemandAndroid/ViewModel.swift")
+    view = source("agentondemand-android/Sources/AgentOnDemandAndroid/TelegramChatsView.swift")
+    composer += """
+@MainActor final class AndroidModel {
+    var activeChatId: Int64? = 22
+    var activeChatMessages: [Message] = []
+    var telegramError: String?
+    func sendTelegramMessage""" + section(android, "func sendTelegramMessage", "func togglePinChat") + """
+}
+@propertyWrapper final class TestState<Value> {
+    var wrappedValue: Value
+    init(wrappedValue: Value) { self.wrappedValue = wrappedValue }
+}
+@MainActor struct AndroidComposer {
+    let model = AndroidModel()
+    @TestState var sendingText = false
+    @TestState var replyID: Int64? = nil
+    @TestState var draft = ""
+    let chat = Message(id: 22)
+    func sendText(_ submitted""" + section(view, "private func sendText(_ submitted", "@ViewBuilder private var composer") + "}"
+    (tmp / "Composers.swift").write_text(composer)
+    compile_swift([tmp / "Composers.swift", ROOT / "Packages/AgentCore/Sources/AgentCore/TelegramDelivery.swift", HERE / "TelegramSendCases.swift"], tmp / "send")
+    subprocess.run([tmp / "send"], check=True, timeout=10)
+
+
+def formatting_tests(tmp):
+    formatter = source("Mercury Watch App/Utils/Extensions/FormattedText+.swift")
+    (tmp / "Formatter.swift").write_text(formatter.replace("import TDLibKit", ""))
+    compile_swift([tmp / "Formatter.swift", HERE / "TelegramFormattingCases.swift"], tmp / "formatting")
+    subprocess.run([tmp / "formatting"], check=True, timeout=10)
+
+
 def photo_tests(tmp):
     files = source("Mercury Watch App/Utils/Services/FileService.swift")
     loader = files.split("    static func getLottieJson", 1)[0] + "}\n"
     loader = loader.replace("import SwiftUI", "import Foundation").replace("import TDLibKit", "").replace("import Gzip", "")
+    service = source("Mercury Watch App/Utils/Services/SendMessageService.swift")
+    loader += "\nimport ImageIO\nstruct TelegramPhotoUpload" + section(service, "struct TelegramPhotoUpload", "struct TelegramPhotoReview")
     (tmp / "PhotoLoader.swift").write_text(loader)
     compile_swift([tmp / "PhotoLoader.swift", HERE / "PhotoCases.swift"], tmp / "photos")
     subprocess.run([tmp / "photos"], check=True, timeout=10)
@@ -98,7 +195,7 @@ final class WatchBridge {
     voice = """import Foundation
 final class TelegramDiagnostics {
     static let shared = TelegramDiagnostics()
-    func snapshot() -> [String: Any] { [:] }
+    func nodeStatus() -> [String: String] { ["auth": "ready", "connection": "ready", "build": "fixture"] }
 }
 final class TestWords {
     var onUpdate: (() -> Void)?
@@ -443,6 +540,9 @@ if __name__ == "__main__":
         preferences = ROOT / "Mercury Watch App/Utils/Services/PTTStore.swift"
         compile_swift([tmp / "Walkie.swift", preferences, HERE / "WalkieCases.swift"], tmp / "walkie")
         subprocess.run([tmp / "walkie"], check=True, timeout=10)
+        telegram_history_tests(tmp)
+        telegram_send_tests(tmp)
+        formatting_tests(tmp)
         photo_tests(tmp)
         lifecycle_tests(tmp)
         websocket_tests(tmp)

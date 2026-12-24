@@ -60,10 +60,9 @@ android {
         // versionName = MARKETING_VERSION
     }
 
-    if (providers.environmentVariable("AOD_WEAR").orNull == "1") {
-        for (variant in listOf("debug", "release")) {
-            sourceSets.getByName(variant).manifest.srcFile("src/wear/AndroidManifest.xml")
-        }
+    val device = if (providers.environmentVariable("AOD_WEAR").orNull == "1") "wear" else "phone"
+    for (variant in listOf("debug", "release")) {
+        sourceSets.getByName(variant).manifest.srcFile("src/$device/AndroidManifest.xml")
     }
 
     buildFeatures {

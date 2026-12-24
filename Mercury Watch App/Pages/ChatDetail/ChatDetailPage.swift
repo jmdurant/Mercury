@@ -6,10 +6,13 @@
 //
 
 import SwiftUI
+import PhotosUI
 import AgentCore
 
 struct ChatDetailPage: View {
     
+    @State private var photoItem: PhotosPickerItem?
+    @State private var reviewPhoto = false
     @State private var vm: ChatDetailViewModel
     
     @State private var showLiveVoice = false
@@ -35,8 +38,8 @@ struct ChatDetailPage: View {
                         
                         if vm.isLoadingMoreMessages {
                             ProgressView()
-                        } else {
-                            Button("Load more") {
+                        } else if !vm.historyEnded {
+                            Button(vm.historyFailed ? "Retry history" : "Load more") {
                                 vm.onPressLoadMore(proxy)
                             }
                         }
@@ -150,6 +153,15 @@ struct ChatDetailPage: View {
                     .padding(.top, 4)
             }
         }
+        .onChange(of: photoItem) { _, item in reviewPhoto = item != nil }
+        .sheet(isPresented: $reviewPhoto, onDismiss: { photoItem = nil }) {
+            if let item = photoItem, let service = vm.sendService {
+                TelegramPhotoReview(item: item, service: service, title: vm.chatName ?? service.chat?.title ?? "",
+                                    initialCaption: "", requiresOnce: false) { _ in HapticService.messageSent() }
+            } else {
+                Text("Chat unavailable")
+            }
+        }
         .sheet(isPresented: $vm.showChatInfoView) {
             if let profileDetailType = vm.getProfileDetailPageType() {
                 ProfileDetailPage(type: profileDetailType)
@@ -212,7 +224,7 @@ struct ChatDetailPage: View {
             }
         }
         .sheet(isPresented: $vm.showSearchView) {
-            ChatSearchSubpage(vm: ChatSearchViewModel(chatId: vm.chatId))
+            TelegramSearchList(search: .apple(chat: vm.chatId, secret: vm.isSecretChat), deleted: vm.deletedMessageIDs) { vm.activeSearch = $0 }
         }
         .confirmationDialog("Disappearing Messages", isPresented: $vm.showAutoDeleteDialog) {
             ForEach(ChatPrivacy.timers(secret: vm.isSecretChat), id: \.self) { seconds in
@@ -221,6 +233,26 @@ struct ChatDetailPage: View {
         } message: {
             Text(ChatPrivacy.duration(vm.autoDelete) + (vm.isSecretChat ? " · After reading" : " · After sending"))
         }
+        .alert("Telegram couldn’t send this message", isPresented: $vm.showSendFailure) {
+            if let target = vm.failedReplyId, vm.deletedMessageIDs.contains(target) {
+                Button("Send separately") {
+                    if let text = vm.failedText { vm.submitText(text, replyingTo: nil) }
+                }
+            } else {
+                Button("Retry") {
+                    if let text = vm.failedText { vm.submitText(text, replyingTo: vm.failedReplyId) }
+                }
+            }
+            Button("Discard", role: .destructive) { vm.discardFailedText() }
+            Button("Later", role: .cancel) {}
+        } message: {
+            if let target = vm.failedReplyId, vm.deletedMessageIDs.contains(target) {
+                Text("The original message was removed. Send as a new message?\n" + (vm.failedText ?? ""))
+            } else {
+                Text(vm.failedText ?? "")
+            }
+        }
+        .alert("Telegram couldn’t change this reaction.", isPresented: $vm.reactionFailed) { Button("OK") {} }
         .alert("Telegram did not change the timer.", isPresented: $vm.timerFailed) {
             Button("OK") {}
         }
@@ -243,9 +275,8 @@ struct ChatDetailPage: View {
                         chatType: vm.chatType
                     ),
                     onReply: {
-                        vm.replyingToMessageId = messageId
                         vm.showOptionsView = false
-                        vm.onPressTextInsert()
+                        vm.onPressTextInsert(replyingTo: messageId)
                     }
                 )
             }
@@ -254,7 +285,12 @@ struct ChatDetailPage: View {
     
     @ViewBuilder
     func messageList() -> some View {
-        ForEach(vm.messages) { message in
+        let rows = vm.messages
+        ForEach(Array(rows.enumerated()), id: \.element.id) { index, message in
+            if index > 0, !Calendar.current.isDate(rows[index - 1].date, inSameDayAs: message.date) {
+                Text(LocalizedStringKey(message.date.dayDescription))
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             MessageView(model: message)
                 .id(message.id)
                 .scrollTransition(.animated.threshold(.visible(0.2))) { content, phase in
@@ -290,9 +326,10 @@ struct ChatDetailPage: View {
         }
 
         if vm.canSendText ?? false {
-            Button("Text", systemImage: "keyboard.fill") {
+            Button(vm.failedText == nil ? "Text" : "Unsent", systemImage: "keyboard.fill") {
                 vm.onPressTextInsert()
             }
+            .disabled(vm.sendingText)
         }
         
         if vm.canSendVoiceNotes ?? false {
@@ -314,6 +351,12 @@ struct ChatDetailPage: View {
         if vm.canSendText ?? false {
             Button("Location", systemImage: "location.fill") {
                 vm.onPressLocation()
+            }
+        }
+
+        if vm.sendService?.chat?.permissions.canSendPhotos == true && vm.secretChatState == nil {
+            PhotosPicker(selection: $photoItem, matching: .images) {
+                Label("Photo", systemImage: "photo")
             }
         }
 

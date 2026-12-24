@@ -177,6 +177,22 @@ enum PlatformSensors {
         #endif
     }
 
+    static func focusSummary() -> String {
+        #if os(Android)
+        return AndroidPlatform.shared.focusSummary()
+        #else
+        return "Do Not Disturb status is unavailable."
+        #endif
+    }
+
+    static func altitudeSummary() -> String {
+        #if os(Android)
+        return AndroidPlatform.shared.altitudeSummary()
+        #else
+        return "Altitude unavailable."
+        #endif
+    }
+
     static func batterySummary() -> String? {
         #if os(Android)
         let s = AndroidPlatform.shared.batterySummary()
@@ -268,40 +284,53 @@ enum PlatformSensors {
         #endif
     }
 
-    static func latestHeartRateBpm() -> Int? {
+    static func latestHeartRateBpm() async -> Int? {
         #if os(Android)
-        let bpm = AndroidPlatform.shared.latestHeartRateBpm()
+        let bpm = await Task.detached(priority: .userInitiated) { AndroidPlatform.shared.latestHeartRateBpm() }.value
         return bpm >= 0 ? bpm : nil
         #else
         return nil
         #endif
     }
 
-    static func todaySteps() -> Int? {
+    static func todaySteps() async -> Int? {
         #if os(Android)
-        let steps = AndroidPlatform.shared.todaySteps()
+        let steps = await Task.detached(priority: .userInitiated) { AndroidPlatform.shared.todaySteps() }.value
         return steps >= 0 ? steps : nil
         #else
         return nil
         #endif
     }
 
-    static func sleepSummary() -> String? {
+    static func sleepSummary() async -> String? {
         #if os(Android)
-        let s = AndroidPlatform.shared.sleepSummary()
+        let s = await Task.detached(priority: .userInitiated) { AndroidPlatform.shared.sleepSummary() }.value
         return s.isEmpty ? nil : s
         #else
         return nil
         #endif
     }
 
-    static func workoutSummary() -> String? {
+    static func workoutSummary() async -> String? {
         #if os(Android)
-        let value = AndroidPlatform.shared.workoutSummary()
+        let value = await Task.detached(priority: .userInitiated) { AndroidPlatform.shared.workoutSummary() }.value
         return value.isEmpty ? nil : value
         #else
         return nil
         #endif
+    }
+
+    static func locationSummary(lookupCity: Bool) async -> String? {
+        guard let fix = lastKnownLocation() else { return nil }
+        #if os(Android)
+        if lookupCity {
+            let city: String = await withCheckedContinuation { continuation in
+                AndroidPlatform.shared.lookupCity(fix.lat, fix.lon) { continuation.resume(returning: $0) }
+            }
+            if !city.isEmpty { return "Currently in " + city }
+        }
+        #endif
+        return String(format: "Location: %.4f, %.4f", fix.lat, fix.lon)
     }
 
     static func forecast() async -> String {
@@ -322,18 +351,19 @@ enum PlatformSensors {
         #endif
     }
 
-    static func calendarSummary() -> String? {
+    static func calendarAvailability() async -> CalendarAvailability {
         #if os(Android)
-        let s = AndroidPlatform.shared.calendarSummary()
-        return s.isEmpty ? nil : s
+        return await Task.detached(priority: .userInitiated) {
+            CalendarAvailability.read(AndroidPlatform.shared.calendarSummary())
+        }.value
         #else
-        return nil
+        return .unavailable
         #endif
     }
 
-    static func healthJsonSnapshot() -> String {
+    static func healthJsonSnapshot() async -> String {
         #if os(Android)
-        return AndroidPlatform.shared.healthJsonSnapshot()
+        return await Task.detached(priority: .userInitiated) { AndroidPlatform.shared.healthJsonSnapshot() }.value
         #else
         return "{}"
         #endif
@@ -385,17 +415,19 @@ enum PlatformTelegram {
         #endif
     }
 
-    static func loadHistory(chatId: Int64, limit: Int = 40, onResult: @escaping (String) -> Void) {
+    static func loadHistory(chatId: Int64, before: Int64, limit: Int = 40, onResult: @escaping (String) -> Void) {
         #if os(Android)
-        AndroidPlatform.shared.tdlibLoadHistory(chatId: chatId, limit: limit, onResult: onResult)
+        AndroidPlatform.shared.tdlibLoadHistory(chatId: chatId, before: before, limit: limit, onResult: onResult)
         #else
         onResult("[]")
         #endif
     }
 
-    static func sendText(chatId: Int64, text: String) {
+    static func sendText(chatId: Int64, text: String, replyId: Int64 = 0, completed: @escaping (Bool) -> Void = { _ in }) {
         #if os(Android)
-        AndroidPlatform.shared.tdlibSendText(chatId: chatId, text: text)
+        AndroidPlatform.shared.tdlibSendText(chatId: chatId, text: text, replyId: replyId, completed: completed)
+        #else
+        completed(false)
         #endif
     }
 
@@ -407,9 +439,9 @@ enum PlatformTelegram {
         #endif
     }
 
-    static func choosePhoto(_ chat: TelegramChatRow) {
+    static func choosePhoto(_ chat: TelegramChatRow, caption: String, accepted: @escaping (String) -> Void) {
         #if os(Android)
-        AndroidPlatform.shared.tdlibChoosePhoto(chat: chat.id, title: chat.identity.title, allowOnce: chat.canStartSecret)
+        AndroidPlatform.shared.tdlibChoosePhoto(chat: chat.id, title: chat.identity.title, allowOnce: chat.canStartSecret, caption: caption, accepted: accepted)
         #endif
     }
 

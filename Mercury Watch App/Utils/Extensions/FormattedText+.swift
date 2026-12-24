@@ -9,23 +9,48 @@ import TDLibKit
 import SwiftUI
 
 extension FormattedText {
+    var containsSpoiler: Bool {
+        entities.contains { if case .textEntityTypeSpoiler = $0.type { return true }; return false }
+    }
+
+    var visibleText: String { containsSpoiler ? String(attributedString.characters) : text }
+
     var attributedString: AttributedString {
         
-        var resultString = AttributedString(text)
-        
+        // Telegram offsets refer to the original UTF-16 buffer. Mask spoilers
+        // before applying attributes and keep every subsequent offset stable.
+        let count = text.utf16.count
+        func validRange(_ offset: Int, _ length: Int) -> Range<String.Index>? {
+            guard offset >= 0, length > 0, offset <= count, length <= count - offset else { return nil }
+            let start = text.utf16.index(text.utf16.startIndex, offsetBy: offset)
+            let end = text.utf16.index(start, offsetBy: length)
+            guard let lower = start.samePosition(in: text), let upper = end.samePosition(in: text) else { return nil }
+            return lower..<upper
+        }
+        var masked = text
+        var hidden = IndexSet()
         for entity in entities {
-            
-            let nsRange = range(for: text, offset: entity.offset, length: entity.length)
-            guard let range = Range(nsRange, in: resultString) else {
-                return resultString
+            guard case .textEntityTypeSpoiler = entity.type else { continue }
+            guard validRange(entity.offset, entity.length) != nil,
+                  let range = Range(NSRange(location: entity.offset, length: entity.length), in: masked) else {
+                return AttributedString("Hidden message")
             }
-            
+            hidden.insert(integersIn: entity.offset..<(entity.offset + entity.length))
+            masked.replaceSubrange(range, with: String(repeating: "•", count: entity.length))
+        }
+        var resultString = AttributedString(masked)
+        for entity in entities {
+            guard let original = validRange(entity.offset, entity.length),
+                  !hidden.intersects(integersIn: entity.offset..<(entity.offset + entity.length)) else { continue }
+            let nsRange = NSRange(location: entity.offset, length: entity.length)
+            guard let range = Range(nsRange, in: resultString) else { continue }
+
             switch entity.type {
             case .textEntityTypeBold:
                 resultString[range].font = .system(.body).bold()
             case .textEntityTypeItalic:
                 resultString[range].font = .system(.body).italic()
-            case .textEntityTypeCode:
+            case .textEntityTypeCode, .textEntityTypePre, .textEntityTypePreCode:
                 resultString[range].font = .system(.body).monospaced()
             case .textEntityTypeUnderline:
                 resultString[range].underlineStyle = .single
@@ -34,7 +59,7 @@ extension FormattedText {
             case .textEntityTypeMention:
                 resultString[range].foregroundColor = .blue
             case .textEntityTypeUrl:
-                let urlString = String(text[Range(nsRange, in: text)!])
+                let urlString = String(text[original])
                 if let url = URL(string: urlString) {
                     resultString[range].link = url
                     resultString[range].foregroundColor = .blue
@@ -45,39 +70,17 @@ extension FormattedText {
                     resultString[range].foregroundColor = .blue
                 }
             case .textEntityTypePhoneNumber:
-                let phone = String(text[Range(nsRange, in: text)!])
+                let phone = String(text[original])
                 if let url = URL(string: "tel:\(phone.replacingOccurrences(of: " ", with: ""))") {
                     resultString[range].link = url
                     resultString[range].foregroundColor = .blue
                 }
-            case .textEntityTypeSpoiler:
-                resultString.characters.replaceSubrange(range, with: getRandomBraille(length: entity.length))
             case .textEntityTypeBlockQuote:
-                let quote = String(resultString[range].characters)
-                resultString.characters.replaceSubrange(range, with: "❝\(quote)❞")
+                resultString[range].font = .system(.body).italic()
             default:
                 break
             }
         }
         return resultString
     }
-    
-    func getRandomBraille(length: Int) -> String {
-        let braille = "⠁⠂⠃⠄⠅⠆⠇⠈⠉⠊⠋⠌⠍⠎⠏⠐⠑⠒⠓⠔⠕⠖⠗⠘⠙⠚⠛⠜⠝⠞⠟⠠⠡⠢⠣⠤⠥⠦⠧⠨⠩⠪⠫⠬⠭⠮⠯⠰⠱⠲⠳⠴⠵⠶⠷⠸⠹⠺⠻⠼⠽⠾⠿"
-        var string = ""
-        
-        for _ in 0...length - 1{
-            let randomIndex = Int.random(in: 0...braille.count - 1)
-            let index = braille.index(braille.startIndex, offsetBy: randomIndex)
-            string.append(braille[index])
-        }
-        return string
-    }
-    
-    private func range(for string: String, offset: Int, length: Int) -> NSRange {
-        let start = text.utf16.index(text.startIndex, offsetBy: offset)
-        let end = text.utf16.index(start, offsetBy: length)
-        return NSRange(start..<end, in: text)
-    }
-    
 }

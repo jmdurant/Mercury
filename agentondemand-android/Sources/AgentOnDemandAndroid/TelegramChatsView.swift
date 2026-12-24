@@ -4,6 +4,10 @@ import AgentCore
 struct ChatsTab: View {
     @State var model = AppViewModel.shared
     @State var showFiltered = false
+    @State var linkingChat: TelegramChatRow?
+    @State var showLinks = false
+    @State var editVoice = false
+    @State var query = ""
     var body: some View {
         NavigationStack(path: $model.telegramPath) {
             chatListView.navigationTitle("Chats")
@@ -13,9 +17,26 @@ struct ChatsTab: View {
     // MARK: - Chat List
 
     private var chatListView: some View {
-        let agents = model.standaloneAgents
-        let rows = model.visibleTelegramChats
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let agents = model.standaloneAgents.filter { term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) }
+        let rows = model.visibleTelegramChats.filter { row in
+            term.isEmpty || row.identity.title.localizedCaseInsensitiveContains(term)
+                || model.groupedAgent(row)?.name.localizedCaseInsensitiveContains(term) == true
+        }
+        let filtered = model.filteredTelegramChats.filter { term.isEmpty || $0.identity.title.localizedCaseInsensitiveContains(term) }
         return List {
+            if let shared = model.pendingShares.first {
+                SharedTelegramText(text: shared, add: nil)
+            }
+            if !model.telegramChats.isEmpty || !model.inboxAgents.isEmpty || !query.isEmpty {
+                HStack {
+                    TextField("Chats and agents", text: $query).textFieldStyle(.roundedBorder)
+                    if !query.isEmpty { Button("Clear") { query = "" } }
+                }
+                if !term.isEmpty && agents.isEmpty && rows.isEmpty && filtered.isEmpty {
+                    Text("No matching chats or agents")
+                }
+            }
             if !model.hasGateway && model.telegramAuthState != .ready {
                 Section("Get started") {
                     NavigationLink("Gateway setup") { GatewaySettings(fromInbox: true) }
@@ -30,12 +51,12 @@ struct ChatsTab: View {
             chatSection("Agents", rows: rows.filter { !model.pinned($0) && model.isAgentRow($0) },
                         agents: agents.filter { !model.pinned($0) })
             chatSection("Chats", rows: rows.filter { !model.pinned($0) && !model.isAgentRow($0) })
-            if !model.filteredTelegramChats.isEmpty {
-                Button(showFiltered ? "Hide filtered chats" : "Filtered chats (\(model.filteredTelegramChats.count))") {
+            if !filtered.isEmpty {
+                Button(showFiltered ? "Hide filtered chats" : "Filtered chats (\(filtered.count))") {
                     showFiltered.toggle()
                 }
                 if showFiltered {
-                    chatSection("Filtered chats", rows: model.filteredTelegramChats)
+                    chatSection("Filtered chats", rows: filtered)
                 }
             }
         }
@@ -49,6 +70,27 @@ struct ChatsTab: View {
             }
         }
         .refreshable { model.refreshTelegramChats() }
+        .sheet(isPresented: $showLinks) {
+            if let chat = linkingChat {
+                NavigationStack {
+                    Form {
+                        if let current = model.visibleTelegramChats.first(where: { $0.id == chat.id && !$0.secret }) {
+                            Section(current.displayTitle) {
+                                if editVoice && model.groupedAgent(current) == nil {
+                                    VoiceLinkOptions(chat: current, presented: $showLinks)
+                                } else {
+                                    InboxLinkOptions(chat: current)
+                                }
+                            }
+                        } else {
+                            Text("This chat is no longer available for linking.")
+                        }
+                    }
+                    .navigationTitle(editVoice ? "OpenClaw voice" : "Inbox link")
+                    .toolbar { ToolbarItem(placement: .automatic) { Button("Done") { showLinks = false } } }
+                }
+            }
+        }
         .navigationDestination(for: TelegramChatRow.self) { row in
             TelegramChatDetailView(chat: row)
         }
@@ -86,6 +128,18 @@ struct ChatsTab: View {
                             Button(model.pinned(row) ? "Unpin" : "Pin") { model.toggleInboxPin(row) }
                         }
                         if !row.secret && row.identity.filterReason == nil {
+                            Button("Inbox link") {
+                                linkingChat = row
+                                editVoice = false
+                                showLinks = true
+                            }
+                            if model.assistantChatIds.contains(row.id) && model.groupedAgent(row) == nil {
+                                Button("Set agent ID") {
+                                    linkingChat = row
+                                    editVoice = true
+                                    showLinks = true
+                                }
+                            }
                             Button(model.assistantChatIds.contains(row.id) ? "Remove Agent Label" : "Mark as Agent") {
                                 model.toggleAssistantChat(row.id)
                             }
@@ -243,12 +297,43 @@ struct TelegramAccount: View {
     }
 }
 
+struct SharedTelegramText: View {
+    let text: String
+    let add: (() -> Void)?
+    @State var model = AppViewModel.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(add == nil ? "Choose a Telegram chat to review" : "Shared text").font(.headline)
+            Text(verbatim: text).font(.caption).lineLimit(3)
+            HStack {
+                if let add {
+                    Button("Add to draft") {
+                        guard model.pendingShares.first == text else { return }
+                        add()
+                        model.pendingShares.removeFirst()
+                    }.buttonStyle(.borderedProminent)
+                }
+                Button("Dismiss share") {
+                    if model.pendingShares.first == text { model.pendingShares.removeFirst() }
+                }.buttonStyle(.bordered)
+            }
+        }
+    }
+}
+
 struct TelegramChatDetailView: View {
     let chat: TelegramChatRow
     @State var model = AppViewModel.shared
     @State var draft = ""
+    @State var sendingText = false
+    @State var replyID: Int64?
 
     @State var showOptions = false
+    @State var deletionTarget: TelegramMessageRow?
+    @State var showDelete = false
+    @State var reactionID: Int64?
+    @State var showReactions = false
 
     private var linkedAgent: String? { model.voiceAgent(for: chat) }
 
@@ -257,17 +342,70 @@ struct TelegramChatDetailView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 8) {
+                        if model.historyLoading {
+                            ProgressView()
+                        } else if !model.historyEnded {
+                            Button(model.historyFailed ? "Retry history" : "Load older messages") {
+                                let anchor = model.activeChatMessages.first?.id
+                                Task { @MainActor in
+                                    await model.loadOlderMessages(chat.id)
+                                    if let anchor, model.activeChatId == chat.id, model.activeChatMessages.first?.id != anchor {
+                                        proxy.scrollTo(anchor, anchor: .top)
+                                    }
+                                }
+                            }
+                        }
                         ForEach(model.activeChatMessages) { msg in
                             HStack {
                                 if msg.isOutgoing { Spacer(minLength: 44) }
                                 VStack(alignment: msg.isOutgoing ? .trailing : .leading, spacing: 4) {
+                                    if let original = msg.replyToID {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "arrowshape.turn.up.left.fill")
+                                            if original != 0, !chat.secret,
+                                               let source = model.activeChatMessages.first(where: { $0.chatId == chat.id && $0.id == original }),
+                                               source.canCopy == true, source.mediaSpoiler != true, !source.text.isEmpty {
+                                                Text(verbatim: source.text).lineLimit(2)
+                                            } else {
+                                                Text("Reply to message")
+                                            }
+                                        }.font(.caption).opacity(0.85)
+                                    }
                                     if msg.kind == "photo", let file = msg.fileId {
-                                        TelegramPhoto(fileID: file).id(file)
+                                        if msg.mediaSpoiler == true {
+                                            SpoilerPhoto(fileID: file).id("\(msg.playbackKey):\(file)")
+                                        } else {
+                                            TelegramPhoto(fileID: file).id(file)
+                                        }
                                     } else if msg.kind == "voice" {
                                         voiceButton(msg)
                                     }
                                     if !msg.text.isEmpty {
-                                        Text(msg.text).font(.body)
+                                        let copyAllowed = msg.canCopy == true && !chat.secret
+                                        MessageBody(text: msg.text, blocks: msg.blocks ?? [], canCopy: copyAllowed) { id in
+                                            model.copyTelegramText(msg, codeID: id)
+                                        }
+                                    }
+                                    if let rows = msg.buttonRows, !chat.secret {
+                                        ForEach(Array(rows.enumerated()), id: \.offset) { _, buttons in
+                                            ScrollView(.horizontal) {
+                                                HStack {
+                                                    ForEach(buttons, id: \.self) { button in
+                                                        Button { model.tapTelegramButton(button, on: msg) } label: {
+                                                            Text(verbatim: button.label).font(.caption)
+                                                        }.buttonStyle(.bordered)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let values = msg.reactions, !values.isEmpty {
+                                        Button {
+                                            reactionID = msg.id
+                                            showReactions = true
+                                        } label: {
+                                            Text(verbatim: values.map(\.label).joined(separator: "   ")).font(.caption.bold())
+                                        }.buttonStyle(.plain)
                                     }
                                     if msg.failed == true { Text("Not delivered").font(.caption.bold()) }
                                     Text(formatTime(msg.date))
@@ -279,6 +417,20 @@ struct TelegramChatDetailView: View {
                                 .background(msg.isOutgoing ? Color.blue : Color.secondary.opacity(0.16))
                                 .foregroundStyle(msg.isOutgoing ? .white : .primary)
                                 .cornerRadius(14)
+                                .contextMenu {
+                                    if msg.canReply == true {
+                                        Button("Delete…", role: .destructive) {
+                                            deletionTarget = msg
+                                            showDelete = true
+                                        }.disabled(model.recordingChat != nil || msg.deletionSession == nil)
+                                        Button("React") {
+                                            reactionID = msg.id
+                                            showReactions = true
+                                        }.disabled(model.recordingChat != nil)
+                                        Button("Reply") { replyID = msg.id }
+                                            .disabled(sendingText || model.recordingChat != nil)
+                                    }
+                                }
                                 if !msg.isOutgoing { Spacer(minLength: 44) }
                             }
                             .id(msg.id)
@@ -286,7 +438,7 @@ struct TelegramChatDetailView: View {
                     }
                     .padding()
                 }
-                .onChange(of: model.activeChatMessages.count) { _, _ in
+                .onChange(of: model.activeChatMessages.last?.id) { _, _ in
                     if let last = model.activeChatMessages.last?.id {
                         proxy.scrollTo(last, anchor: .bottom)
                     }
@@ -308,7 +460,27 @@ struct TelegramChatDetailView: View {
             if chat.secret && model.state(for: chat) != "ready" {
                 Text(model.state(for: chat) == "closed" ? "Secret Chat closed" : "Waiting for key exchange…")
                     .font(.caption).padding()
-            } else { composer.padding(10) }
+            } else {
+                if let shared = model.pendingShares.first, model.recordingChat == nil {
+                    SharedTelegramText(text: shared) {
+                        draft += (draft.isEmpty || draft.hasSuffix("\n") ? "" : "\n") + shared
+                    }.padding(.horizontal)
+                }
+                if let replyID {
+                    let target = model.activeChatMessages.first { $0.id == replyID && $0.chatId == chat.id && $0.canReply == true }
+                    HStack {
+                        if let target {
+                            Text(verbatim: target.text.isEmpty || target.mediaSpoiler == true || target.canCopy != true || chat.secret ? "Replying to message" : target.text)
+                                .lineLimit(1)
+                        } else {
+                            Text("Message unavailable. Cancel reply to send separately.")
+                        }
+                        Spacer()
+                        Button("Cancel reply") { self.replyID = nil }.disabled(sendingText)
+                    }.font(.caption).padding(.horizontal)
+                }
+                composer.padding(10)
+            }
         }
         .navigationTitle(chat.displayTitle)
         .toolbar {
@@ -326,6 +498,22 @@ struct TelegramChatDetailView: View {
                 }
             }
         }
+        .sheet(isPresented: $showDelete) {
+            if let row = deletionTarget, let session = row.deletionSession, model.activeChatId == chat.id,
+               model.activeChatMessages.contains(where: { $0.id == row.id && $0.chatId == chat.id && $0.deletionSession == session }) {
+                AndroidDeletion(chat: chat.id, message: row.id, session: session, presented: $showDelete).id(row.id)
+            } else {
+                Text("Message unavailable")
+            }
+        }
+        .sheet(isPresented: $showReactions) {
+            if let id = reactionID, model.activeChatId == chat.id,
+               model.activeChatMessages.contains(where: { $0.id == id && $0.chatId == chat.id }) {
+                AndroidReactions(chat: chat.id, message: id, presented: $showReactions).id(id)
+            } else {
+                Text("Message unavailable")
+            }
+        }
         .sheet(isPresented: $showOptions) {
             TelegramChatSettings(chat: chat, presented: $showOptions)
         }
@@ -340,13 +528,33 @@ struct TelegramChatDetailView: View {
             model.playNote(row)
         } label: {
             HStack {
-                Image(systemName: active ? "xmark" : "play.fill")
-                Text(active ? "Stop" : "Play voice note")
+                if active && model.loadingNote {
+                    ProgressView()
+                    Text("Cancel loading")
+                } else {
+                    Image(systemName: active ? "xmark" : "play.fill")
+                    Text(active ? "Stop" : "Play voice note")
+                }
                 Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
             }
         }
         .buttonStyle(.plain)
         .disabled(model.callActive || model.recordingChat != nil)
+    }
+
+    private func sendText(_ submitted: String, fromDraft: Bool) {
+        guard !sendingText else { return }
+        let destination = chat.id
+        let target = replyID
+        sendingText = true
+        model.sendTelegramMessage(submitted, to: destination, replyingTo: target) { accepted in
+            Task { @MainActor in
+                sendingText = false
+                guard accepted && model.activeChatId == destination else { return }
+                if replyID == target { replyID = nil }
+                if fromDraft && draft == submitted { draft = "" }
+            }
+        }
     }
 
     @ViewBuilder private var composer: some View {
@@ -362,12 +570,27 @@ struct TelegramChatDetailView: View {
             }
         } else {
             HStack(spacing: 8) {
-                Button { PlatformTelegram.choosePhoto(chat) } label: {
-                    Text("Photo").frame(minHeight: 44)
-                }.accessibilityLabel("Send photo")
+                if replyID == nil && chat.canSendPhotos == true {
+                    Button {
+                        PlatformTelegram.choosePhoto(chat, caption: draft) { accepted in
+                            Task { @MainActor in
+                                if model.activeChatId == chat.id && draft == accepted { draft = "" }
+                            }
+                        }
+                    } label: {
+                        Text("Photo").frame(minHeight: 44)
+                    }.disabled(sendingText).accessibilityLabel("Send photo")
+                }
+                Menu {
+                    ForEach(TelegramInlineButton.quickReplies, id: \.self) { reply in
+                        Button(reply) { sendText(reply, fromDraft: false) }
+                    }
+                } label: {
+                    Text("⚡").font(.title3).frame(width: 40, height: 44)
+                }.disabled(sendingText).accessibilityLabel("Quick replies")
                 TextField(linkedAgent == nil ? "Message" : "Telegram message", text: $draft)
                     .textFieldStyle(.roundedBorder)
-                if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if replyID == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button { model.recordNote(chat: chat.id) } label: {
                         Text("Record").frame(minHeight: 44)
                     }
@@ -375,11 +598,11 @@ struct TelegramChatDetailView: View {
                     .accessibilityLabel("Record voice note")
                 } else {
                     Button {
-                        model.sendTelegramMessage(draft, to: chat.id)
-                        draft = ""
+                        sendText(draft, fromDraft: true)
                     } label: {
                         Image(systemName: "paperplane.fill").font(.title2).frame(width: 44, height: 44)
                     }
+                    .disabled(sendingText || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityLabel("Send Telegram message")
                 }
             }
@@ -392,6 +615,18 @@ struct TelegramChatDetailView: View {
         fmt.timeStyle = .short
         fmt.dateStyle = .none
         return fmt.string(from: date)
+    }
+}
+
+struct SpoilerPhoto: View {
+    let fileID: Int
+    @State var revealed = false
+    var body: some View {
+        if revealed {
+            TelegramPhoto(fileID: fileID)
+        } else {
+            Button("Reveal photo") { revealed = true }
+        }
     }
 }
 
@@ -458,19 +693,22 @@ struct TelegramAutoplayIndicator: View {
 }
 
 struct TelegramChatSettings: View {
-    let chat: TelegramChatRow
+    let original: TelegramChatRow
+    var chat: TelegramChatRow { model.telegramChats.first { $0.id == original.id } ?? original }
+    init(chat: TelegramChatRow, presented: Binding<Bool>) {
+        original = chat
+        _presented = presented
+    }
     @Binding var presented: Bool
     @State var model = AppViewModel.shared
-    @State var agent = ""
 
     var body: some View {
         NavigationStack {
             Form {
+                NavigationLink("Search messages") { TelegramMessageSearch(chat: chat.id) }
                 Section("Privacy") { TelegramPrivacyControls(chat: chat) }
-                if !chat.secret {
-                    if chat.identity.filterReason == nil {
-                        Section("Inbox link") { InboxLinkOptions(chat: chat) }
-                    }
+                if !chat.secret && chat.identity.filterReason == nil {
+                    Section("Inbox link") { InboxLinkOptions(chat: chat) }
                     Section("Voice notes") {
                         Toggle("Auto-play voice messages", isOn: Binding(
                             get: { model.autoplayChats.contains(chat.id) },
@@ -481,21 +719,7 @@ struct TelegramChatSettings: View {
                     }
                     if model.groupedAgent(chat) == nil {
                         Section("OpenClaw voice") {
-                            Button("Match chat name") { agent = "" }
-                            if !model.agents.isEmpty {
-                                ForEach(model.agents) { item in
-                                    Button(item.name) { agent = item.id }
-                                }
-                            }
-                            TextField("Or enter an agent ID", text: $agent)
-                                .autocorrectionDisabled()
-                                .textInputAutocapitalization(.never)
-                            Button("Save voice link") {
-                                model.linkAgent(agent, to: chat.id)
-                                presented = false
-                            }.disabled(model.callActive)
-                            Text("Talk opens the linked agent. Text and voice notes stay in Telegram.")
-                                .font(.caption)
+                            VoiceLinkOptions(chat: chat, presented: $presented)
                         }
                     }
                     Section("Device access") {
@@ -508,10 +732,47 @@ struct TelegramChatSettings: View {
                         Text("Allows incoming commands from this chat under your app action and data permissions.")
                             .font(.caption)
                     }
+                } else if !chat.secret {
+                    Section("Filtered chat") {
+                        Text("Voice linking, autoplay and agent commands are unavailable for filtered chats.")
+                        if model.assistantChatIds.contains(chat.id) {
+                            Button("Remove Agent Label") { model.toggleAssistantChat(chat.id) }
+                        }
+                        if model.autoplayChats.contains(chat.id) {
+                            Button("Turn off autoplay") { model.setAutoplay(false, chat: chat.id) }
+                        }
+                    }
                 }
             }
             .navigationTitle("Chat settings")
             .toolbar { ToolbarItem(placement: .automatic) { Button("Done") { presented = false } } }
+        }
+    }
+}
+
+struct VoiceLinkOptions: View {
+    let chat: TelegramChatRow
+    @Binding var presented: Bool
+    @State var model = AppViewModel.shared
+    @State var agent = ""
+
+    var body: some View {
+        Group {
+            Button("Match chat name") { agent = "" }
+            if !model.inboxAgents.isEmpty {
+                ForEach(model.inboxAgents) { item in
+                    Button(item.name) { agent = item.id }
+                }
+            }
+            TextField("Or enter an agent ID", text: $agent)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("Save voice link") {
+                model.linkAgent(agent, to: chat.id)
+                presented = false
+            }.disabled(model.callActive)
+            Text("Talk opens the linked agent. Text and voice notes stay in Telegram.")
+                .font(.caption)
         }
         .onAppear { agent = model.linkedAgents[String(chat.id)] ?? "" }
     }
@@ -572,10 +833,10 @@ struct InboxLinkOptions: View {
             if let current {
                 Text("Linked to " + (model.agents.first { $0.id == current }?.name ?? current))
                 Button("Unlink from inbox") { model.setInboxLink(chat: chat.id, agent: nil) }
-            } else if model.agents.isEmpty {
+            } else if model.inboxAgents.isEmpty {
                 Text("Connect OpenClaw to link an agent.").font(.caption)
             }
-            ForEach(model.agents) { agent in
+            ForEach(model.inboxAgents) { agent in
                 if agent.id != current && model.inbox.linkedChat(agent.id, gateway: gateway) == nil {
                     Button("Link " + agent.name) { model.setInboxLink(chat: chat.id, agent: agent.id) }
                 }
@@ -583,5 +844,209 @@ struct InboxLinkOptions: View {
             Text("One inbox entry with separate histories. Talk uses the linked agent. Device access stays unchanged.").font(.caption)
         }
         .disabled(model.callActive)
+    }
+}
+
+struct TelegramMessageSearch: View {
+    @State var search: TelegramSearch
+    @State var text = ""
+    @State var model = AppViewModel.shared
+
+    init(chat: Int64) {
+        _search = State(initialValue: TelegramSearch(chat: chat) { id, query, cursor in
+            #if os(Android)
+            let json: String = await withCheckedContinuation { continuation in
+                AndroidPlatform.shared.tdlibSearch(chat: id, query: query, cursor: cursor) {
+                    continuation.resume(returning: $0)
+                }
+            }
+            return try JSONDecoder().decode(TelegramSearch.Page.self, from: Data(json.utf8))
+            #else
+            throw CancellationError()
+            #endif
+        })
+    }
+
+    var body: some View {
+        VStack {
+            TextField("Search messages", text: $text)
+                .textFieldStyle(.roundedBorder).padding(.horizontal)
+                .onChange(of: text) { _, value in search.search(value) }
+            List {
+                let visible = search.results.filter { !model.deletedMessageIDs.contains($0.id) }
+                ForEach(visible) { result in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: result.sender).font(.caption.bold())
+                        Text(Date(timeIntervalSince1970: TimeInterval(result.date)).formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Text(verbatim: result.preview).lineLimit(4)
+                    }
+                }
+                if search.loading {
+                    ProgressView()
+                } else if search.failed {
+                    Button("Retry search") { search.more() }
+                } else if !search.query.isEmpty {
+                    if visible.isEmpty {
+                        Text(search.hasMore ? "No visible matches yet" : "No visible matches")
+                    }
+                    if search.hasMore { Button("Search older messages") { search.more() } }
+                }
+            }
+        }
+        .navigationTitle("Search")
+        .onAppear { model.activeSearch = search }
+        .onDisappear { search.clear() }
+    }
+}
+
+struct AndroidReactions: View {
+    @State var picker: TelegramReactionPicker
+    @Binding var presented: Bool
+
+    init(chat: Int64, message: Int64, presented: Binding<Bool>) {
+        _picker = State(initialValue: TelegramReactionPicker(chat: chat, message: message))
+        _presented = presented
+    }
+
+    private func request(_ chat: Int64, _ message: Int64, _ emoji: String, _ remove: Bool) async throws -> String {
+        #if os(Android)
+        let response: String = await withCheckedContinuation { callback in
+            AndroidPlatform.shared.tdlibReactions(chat: chat, message: message, emoji: emoji, remove: remove) {
+                callback.resume(returning: $0)
+            }
+        }
+        guard !response.isEmpty else { throw CancellationError() }
+        return response
+        #else
+        throw CancellationError()
+        #endif
+    }
+
+    private func load() async {
+        await picker.load { chat, message in
+            struct Options: Decodable {
+                let current: [TelegramReaction]
+                let allowed: [String]
+            }
+            let data = try await request(chat, message, "", false)
+            let options = try JSONDecoder().decode(Options.self, from: Data(data.utf8))
+            return TelegramReaction.options(current: options.current, allowed: options.allowed)
+        }
+    }
+
+    private func choose(_ option: TelegramReaction) {
+        Task { @MainActor in
+            let ok = await picker.choose(option) { chat, message, emoji, remove in
+                guard try await request(chat, message, emoji, remove) == "ok" else { throw CancellationError() }
+            }
+            if ok { presented = false }
+        }
+    }
+
+    private func choiceRow(_ index: Int) -> some View {
+        let items: [TelegramReaction] = Array(picker.choices.dropFirst(index * 4).prefix(4))
+        return HStack {
+            ForEach(items, id: \.emoji) { option in
+                choiceButton(option)
+            }
+        }
+    }
+
+    private func choiceButton(_ option: TelegramReaction) -> some View {
+        let title = (option.chosen ? "Remove " : "React with ") + option.emoji
+        return Button { choose(option) } label: {
+            Text(verbatim: option.label).font(.title3).frame(minWidth: 52, minHeight: 44)
+        }
+        .accessibilityLabel(Text(verbatim: title))
+        .disabled(picker.busy)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 12) {
+                    if picker.busy {
+                        ProgressView()
+                    } else if let error = picker.error {
+                        Text(error)
+                        Button("Reload") { Task { await load() } }
+                    } else if picker.choices.isEmpty {
+                        Text("No emoji reactions available")
+                    }
+                    ForEach(Array(0..<((picker.choices.count + 3) / 4)), id: \.self) { index in
+                        choiceRow(index)
+                    }
+                }.padding()
+            }
+            .navigationTitle("Reactions")
+            .toolbar { ToolbarItem(placement: .automatic) { Button("Done") { presented = false } } }
+            .task { await load() }
+        }
+    }
+}
+
+struct AndroidDeletion: View {
+    @State var flow: TelegramDeletion
+    let session: Int64
+    @Binding var presented: Bool
+
+    init(chat: Int64, message: Int64, session: Int64, presented: Binding<Bool>) {
+        _flow = State(initialValue: TelegramDeletion(chat: chat, message: message))
+        self.session = session
+        _presented = presented
+    }
+
+    private func request(_ chat: Int64, _ message: Int64, _ action: String) async throws -> String {
+        #if os(Android)
+        let response: String = await withCheckedContinuation { callback in
+            AndroidPlatform.shared.tdlibDeletion(chat: chat, message: message, expected: session, action: action) {
+                callback.resume(returning: $0)
+            }
+        }
+        guard !response.isEmpty else { throw CancellationError() }
+        return response
+        #else
+        throw CancellationError()
+        #endif
+    }
+
+    private func permissions(_ chat: Int64, _ message: Int64) async throws -> TelegramDeletionRights {
+        let data = try await request(chat, message, "permissions")
+        return try JSONDecoder().decode(TelegramDeletionRights.self, from: Data(data.utf8))
+    }
+
+    private func confirm(_ revoke: Bool) {
+        Task {
+            let ok = await flow.confirm(revoke: revoke, fetch: permissions) { chat, message, everyone in
+                guard try await request(chat, message, everyone ? "everyone" : "local") == "ok" else {
+                    throw CancellationError()
+                }
+            }
+            if ok { presented = false }
+        }
+    }
+
+    var body: some View {
+        List {
+            Text("Delete this message?").font(.headline)
+            if flow.busy { ProgressView() }
+            if let error = flow.error {
+                Text(error)
+                Button("Retry permissions") { Task { await flow.load(permissions) } }
+            }
+            if let rights = flow.rights {
+                if rights.onlyMe {
+                    Button("Delete for Me", role: .destructive) { confirm(false) }
+                }
+                if rights.everyone {
+                    Button("Delete for Everyone", role: .destructive) { confirm(true) }
+                }
+                if !rights.onlyMe && !rights.everyone { Text("Telegram doesn’t allow deleting this message.") }
+            }
+            Button("Cancel") { presented = false }
+        }
+        .disabled(flow.busy)
+        .task { await flow.load(permissions) }
     }
 }

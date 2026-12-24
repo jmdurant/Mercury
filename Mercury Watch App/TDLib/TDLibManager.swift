@@ -49,6 +49,13 @@ final class TelegramDiagnostics {
         note("connection \(name)")
     }
 
+    /// Only enum names and build metadata cross the gateway boundary.
+    func nodeStatus() -> [String: String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return ["build": AppBuildInfo.sourceStamp, "auth": lastAuth, "connection": lastConnection]
+    }
+
     func snapshot() -> [String: Any] {
         lock.lock()
         defer { lock.unlock() }

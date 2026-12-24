@@ -20,7 +20,25 @@ AgentOnDemand (formerly ClawWatch) grew out of [Mercury](https://github.com/merc
 
 **Chats** opens first on every device. Connect either service to start. The inbox shows pinned conversations, OpenClaw agents and Telegram chats. Deleted or blocked accounts and chats marked as scam or fake by Telegram are grouped under **Filtered chats**. Chats with no readable name get a fallback label and stay visible unless explicitly flagged.
 
-To group a Telegram conversation with a gateway agent, open the Telegram conversation and choose **Inbox link** in the **•••** menu on iPhone or Apple Watch, or in chat settings on Android or Wear OS. Choose an available agent. The combined row opens Telegram, with a separate OpenClaw chat for the linked agent. On a watch, use the agent button to open voice controls and **Chat** to type. Unlinking restores the separate entries. Links are local to each device and gateway and clear on Telegram sign-out. Secret Chats and filtered chats cannot be linked.
+Apple Watch shows Telegram voice, photo and video captions in the conversation. Messages without Telegram formatting use inline Markdown and fenced code blocks. Both Apple clients preserve Telegram preformatted text. On iPhone and Android, eligible code blocks have a copy button.
+
+Choose **Search messages** in chat settings on a phone, or **Search** on Apple Watch. Phones use Telegram’s chat index and its separate Secret Chat search. Watch scans a batch of up to 60 messages at a time without enabling a local message database. Choose **Search older messages** to continue. Search excludes disappearing messages and messages with spoilers. Edited previews are removed until a new search.
+
+At the top of a Telegram conversation, use **Load older messages** on either phone or **Load more** on Apple Watch. **Retry history** resumes after an interrupted request. The app uses the oldest fetched message as its place in the conversation.
+
+Open a message’s options and choose **Delete** to review the scopes Telegram allows. **Delete for Me** keeps the message for others. **Delete for Everyone** revokes it. All three apps recheck the selected permission before sending and wait for Telegram’s deletion update to remove the message.
+
+Long-press an eligible message and choose **React** on either phone. On Apple Watch, double-tap a message to open its options. Choose an emoji to add it or choose a selected emoji to remove your reaction. The picker shows standard emoji available for that message and keeps your existing emoji removable. Paid and custom reactions are excluded.
+
+Long-press an eligible Telegram message and choose **Reply** on iPhone or Android. Type a response or choose a quick reply. **Cancel reply** keeps the draft. If the original disappears, cancel the reply before sending separately. Apple Watch offers **Reply** in message options.
+
+On iPhone and Android phones, the Telegram composer keeps typed text until Telegram accepts the send. On Apple Watch, a rejected text or reply can be retried with its original reply target. Choose **Later** and open **Unsent** in the same conversation to try again. These drafts stay in memory while the conversation is open. Telegram can still report a delivery failure after accepting a message. Look for **Not delivered** on the phone or the failure icon on the Watch before sending another copy.
+
+On iPhone, Android and Apple Watch, choose **Photo** to review the recipient, picture and editable caption. The phones start with your current draft. The app sends a still JPEG up to 1600 pixels on the longest side and removes embedded location metadata. Canceling leaves your draft intact. Telegram controls which chats allow photo uploads and view-once messages.
+
+Telegram text spoilers stay masked in the conversation and copied text. Hidden commands do not run. Tap **Reveal photo** to load a spoiler photo, or **Reveal video** on Apple Watch to open a hidden clip. Disappearing attachments stay out of the ordinary player.
+
+To group a Telegram conversation with a gateway agent, open the Telegram conversation and choose **Inbox link** in the **•••** menu on iPhone or Apple Watch, or in chat settings on Android or Wear OS. On Android phones, you can also long-press a chat and choose **Inbox link**. Choose an available agent. The combined row opens Telegram, with a separate OpenClaw chat for the linked agent. On a watch, use the agent button to open voice controls and **Chat** to type. Unlinking restores the separate entries. Links are local to each device and gateway and clear on Telegram sign-out. Secret Chats and filtered chats cannot be linked.
 
 An inbox link routes live voice to the agent and leaves Telegram command permissions unchanged. **Mark as agent** is a separate permission for incoming Telegram commands. Matching names or an existing voice preference never merge rows.
 
@@ -36,7 +54,7 @@ On phones, open **Talk** from an agent conversation or a linked Telegram chat fo
 - **System Push-to-Talk** in iPhone **Settings** connects the system button to the default agent. Turn it off to use the in-app microphone. The Apple Watch Push-to-Talk shortcut opens the voice controls without starting a call.
 - **Telegram** messages and voice notes stay in Telegram. In a linked chat the Talk control opens voice with the selected OpenClaw agent.
 
-Direct text uses [OpenClaw WebChat](https://docs.openclaw.ai/web/webchat) over an operator socket. It loads up to 60 recent messages through `chat.history`, submits text with `chat.send` and displays streaming replies. Each named agent uses a stable `agent:<id>:agentondemand-chat` session across devices. In-conversation OpenClaw Talk uses the same session key. The gateway and provider control transcript persistence and how much history is available. Telegram and custom voice servers manage their own histories. Reconnecting reloads history without resending an interrupted message.
+Direct text uses [OpenClaw WebChat](https://docs.openclaw.ai/web/webchat) over an operator socket. It loads up to 60 recent messages through `chat.history`, submits text with `chat.send` and displays streaming replies. Each named agent uses a stable `agent:<id>:agentondemand-chat` session across devices. In-conversation OpenClaw Talk uses the same session key. The gateway and provider control transcript persistence and how much history is available. Telegram and custom voice servers manage their own histories. Reconnecting reloads history without resending an interrupted message. On Android phones and iPhone, if a send lost its acknowledgement, check the refreshed history before choosing **Restore draft**, **Append to draft** or **Dismiss**. Recovery stays in memory for that gateway and agent. Leaving the conversation or terminating the app clears it. Once the gateway acknowledges a send or starts streaming the reply, the app relies on saved history.
 
 ### OpenClaw chat privacy
 
@@ -54,8 +72,8 @@ Choose **Connect Telegram** during initial setup or open the Telegram connection
 
 | Device | Start a Secret Chat | Change a timer | Send a one-time attachment in an eligible ordinary one-to-one chat |
 | --- | --- | --- | --- |
-| iPhone | Open a contact’s chat and choose the chat settings menu → New Secret Chat | Chat settings menu → Disappearing messages | In the chat settings menu enable **Send next photo or voice note once**. Select a photo or record a Telegram voice note. |
-| Apple Watch | From the chat list choose New → Secret Chat and select a contact | Timer button in the chat | In the voice recorder select the circled **1**, then send. |
+| iPhone | Open a contact’s chat and choose the chat settings menu → New Secret Chat | Chat settings menu → Disappearing messages | In the chat settings menu enable **Send next photo or voice note once**. Confirm **Send once** in the photo preview or record a Telegram voice note. |
+| Apple Watch | From the chat list choose New → Secret Chat and select a contact | Timer button in the chat | Choose **Send once** in the photo preview or select the circled **1** in the voice recorder. |
 | Android phone | Chat settings → New Secret Chat → Start Secret Chat | Chat settings → Disappearing messages | Choose **View once** in the photo preview or **Send once** while recording. |
 | Wear OS | Chat settings → New Secret Chat → Start Secret Chat | Chat settings → Disappearing messages | Choose **Send once** while recording a voice note. |
 
@@ -123,7 +141,19 @@ iOS-specific capabilities:
 
 ### Android phone and Wear OS
 
-On a phone, open a Telegram conversation to type, select **Photo** to preview a picture before sending, or use **Record** to make an Opus voice note. Under **Chat settings**, turn on **Autoplay new voice notes** for individual chats or select an OpenClaw agent and **Save voice link**. You can also enter its ID or revert to matching by name. The link routes live voice only. **Mark as agent** separately authorizes Telegram commands.
+When the phone app stops in the background, it closes the visible OpenClaw text chat connection. Returning reloads the saved conversation from the gateway without replaying a send. Unsent text stays in the open screen while the process is alive.
+
+On a phone, open a Telegram conversation to type, select **Photo** to preview a picture with your draft as its caption, or use **Record** to make an Opus voice note. Under **Chat settings**, turn on **Autoplay new voice notes** for individual chats or select an OpenClaw agent and **Save voice link**. You can also enter its ID or revert to matching by name. The link routes live voice only. **Mark as agent** separately authorizes Telegram commands.
+
+On Android phones, long-press an ungrouped Telegram chat marked as an agent and choose **Set agent ID** to change the Talk destination. Filtered chats cannot trigger autoplay or agent commands. You can remove an existing label or autoplay setting in chat settings.
+
+On Android phones, search **Chats and agents** by chat title or agent name. Filtered results stay collapsed until you open them. To share text from another app, select AgentOnDemand in Android’s share sheet, choose a Telegram chat and tap **Add to draft**. This appends to any current draft. Review the result before sending. Pending shares are held in memory until you use or dismiss them, sign out or the app process ends.
+
+On Android phones, use **Cancel loading** to cancel a pending voice note or **Stop** during playback. Deleted messages are removed from autoplay. **Quick replies** sends a preset message without replacing your draft. Long-press eligible Telegram text to copy it. Direct and Telegram chats render inline Markdown, confirm web destinations before opening links, and display fenced code with language labels and a Copy code button. Telegram also supports native preformatted blocks and respects copy restrictions. Bot keyboards support callback buttons and web links. The app checks the latest button before using it and asks you to choose again if it changed.
+
+With calendar access enabled, **#calendar** reports the next timed event or the first gap of at least 15 minutes between meetings in the next eight hours. Android distinguishes a missing permission from an empty schedule.
+
+The paired phone gateway can request **device.info** for recent Talk startup timings or **device.status** for timings, battery and Telegram connection state. The status response excludes message bodies, Telegram logs and credentials.
 
 On Wear OS, select an agent to talk or open **Chat**. The watch keeps its own gateway credentials and Telegram session. Its Telegram view supports text, voice notes and incoming photos. Use **Chat settings** to select a voice agent, enable autoplay or authorize commands on the watch.
 
@@ -133,7 +163,7 @@ Allow notifications for Telegram message alerts, **Reply** and **Mark read**. Th
 
 ## Apple messaging features
 
-Real-time text; voice notes (waveform + OGG Opus); photos with captions (send on iPhone); inline video/GIF/video-note playback; stickers (WebP + Lottie); reactions; replies; system-share of messages/media/locations; message info; delete for self/everyone; tappable URLs, Apple Music links, phone numbers, and addresses (open in Maps).
+Real-time text; voice notes (waveform + OGG Opus); photos with captions (send on iPhone, Android and Apple Watch); inline video/GIF/video-note playback; stickers (WebP + Lottie); reactions; replies; system-share of messages/media/locations; message info; delete for self/everyone; tappable URLs, Apple Music links, phone numbers, and addresses (open in Maps).
 
 - **Voice message autoplay** — In a Telegram chat, tap **••• → Auto-play voice messages**. A speaker beside the chat title shows when autoplay is on. On Apple Watch, **Settings → Walkie-Talkie** lets you pause autoplay for all selected chats. Secret Chats always require manual playback.
 - **Walkie-Talkie** — Hold to record a voice note and release to send. On Apple Watch, open Walkie-Talkie and enable **Lift to Speak** to raise your wrist to record and lower it to send.
@@ -177,7 +207,11 @@ The devices connect to OpenClaw as nodes. They do not host an MCP server. The ga
 
 iPhone and Android node commands include `battery.get` `location.get` `health.snapshot` `device.info` `heart.get` `steps.get` `sleep.get` `workout.get` `calendar.get` `weather.get` `system.notify`. Apple devices also support **watch-only sensors relayed over WatchConnectivity** such as `watch.heart` `watch.temp` `watch.o2` `watch.rings` `watch.health`.
 
-Android reads health data from Health Connect where available. **Review health access** includes workouts. `workout.get` reports the most recent exercise session in the past seven days. Android reminders live in **Settings → App actions → Local reminders**. They have no scheduled alarm or calendar sync.
+On Android, `#focus` or `#dnd` reports the notification interruption filter. It does not change Do Not Disturb. With Location sharing and precise location permission, `#altitude` or `#alt` reports a cached fix up to five minutes old, including its age and vertical accuracy when available. It identifies the reference as mean sea level or the WGS84 ellipsoid. It never starts GPS or includes coordinates in this reply.
+
+Android reads health data from Health Connect where available. Sleep uses the Health Connect aggregate from the start of yesterday in the phone’s time zone through the current time. This includes naps. **Review health access** includes workouts. `workout.get` reports the category, duration and local date of the most recent exercise session in the past seven days. Workout titles and notes stay private. The full Android `#status` reply includes Do Not Disturb, the first pending local reminder and fresh altitude when available. Android reminders live in **Settings → App actions → Local reminders**. They have no scheduled alarm or calendar sync.
+
+Android location replies, snapshots and forecasts use the newest enabled provider fix from the last five minutes. Telegram’s **Look up city** option is off by default. On Android 13 and later it allows the Android geocoder to receive coordinates rounded to 0.01° and returns only the city and region when available. After 2.5 seconds or if lookup fails, Telegram uses the usual coordinate reply. Gateway location requests keep their numeric response.
 
 Android `weather.get` and `#weather` require Location permission and **Allow weather forecasts**, which starts off. Requests send coordinates rounded to 0.1° to [MET Norway](https://api.met.no/doc/TermsOfService) and expose your network IP to that provider. Forecast summaries use MET Norway data under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 

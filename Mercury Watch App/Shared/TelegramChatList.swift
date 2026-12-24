@@ -71,3 +71,17 @@ enum TelegramChatListChange {
         }
     }
 }
+
+extension TelegramHistory {
+    @MainActor
+    static func messages(chat: Int64, before: Int64, limit: Int) async -> Page<Message> {
+        let expected = TDLibManager.shared.client
+        return await read(chat: chat, before: before, limit: limit, id: \.id, chatID: \.chatId) { cursor, size in
+            guard let client = expected, client === TDLibManager.shared.client else { throw CancellationError() }
+            let result = try await client.getChatHistory(chatId: chat, fromMessageId: cursor,
+                                                         limit: size, offset: 0, onlyLocal: false)
+            guard client === TDLibManager.shared.client else { throw CancellationError() }
+            return result.messages ?? []
+        }
+    }
+}

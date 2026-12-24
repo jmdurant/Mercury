@@ -51,7 +51,7 @@ open class AndroidAppMain: Application {
 /// AndroidAppMain is initial `androidx.appcompat.app.AppCompatActivity`, and must match `activity android:name` in the AndroidMainfest.xml file.
 open class MainActivity: AppCompatActivity, HealthAccessHost, TelegramPhotoHost {
     private lateinit var photos: TelegramPhotoPicker
-    override fun choosePhoto(chat: Long, title: String, allowOnce: Boolean) = photos.open(chat, title, allowOnce)
+    override fun choosePhoto(chat: Long, title: String, allowOnce: Boolean, caption: String, accepted: (String) -> Unit) = photos.open(chat, title, allowOnce, caption, accepted)
     private lateinit var healthAccess: HealthAccess
     override fun reviewHealthAccess() = healthAccess.show()
     constructor() {
@@ -96,6 +96,21 @@ open class MainActivity: AppCompatActivity, HealthAccessHost, TelegramPhotoHost 
 
     private fun handleLaunch(intent: android.content.Intent?) {
         if (intent == null) return
+        if (intent.action == android.content.Intent.ACTION_SEND) {
+            // Untrusted text may only populate the review UI. Ignore routing
+            // extras and never treat a share as a notification or voice action.
+            val text = runCatching {
+                if (intent.type == "text/plain")
+                    intent.getCharSequenceExtra(android.content.Intent.EXTRA_TEXT)?.toString()?.trim()
+                else null
+            }.getOrNull()
+            intent.action = null
+            intent.removeExtra(android.content.Intent.EXTRA_TEXT)
+            intent.removeExtra("telegram.chat")
+            intent.clipData = null
+            if (!text.isNullOrBlank()) AppDelegate.shared.reviewSharedText(text)
+            return
+        }
         val chatId = intent.getLongExtra("telegram.chat", 0L)
         if (chatId != 0L) {
             intent.removeExtra("telegram.chat")

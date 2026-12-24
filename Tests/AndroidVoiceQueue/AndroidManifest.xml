@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.doctordurant.agentvoicequeue">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="37"/>
+    <instrumentation android:name=".VoiceQueue" android:targetPackage="com.doctordurant.agentondemand.android"/>
+    <application android:debuggable="true"/>
+</manifest>

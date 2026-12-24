@@ -78,6 +78,40 @@ struct PhotoCases {
         let output = CGImageDestinationCreateWithURL(jpg as CFURL, "public.jpeg" as CFString, 1, nil)!
         CGImageDestinationAddImage(output, context.makeImage()!, nil)
         precondition(CGImageDestinationFinalize(output))
+        for required in [true, false] {
+            for eligible in [true, false] {
+                let choices = TelegramPhotoChoices(requiresOnce: required, eligible: eligible)
+                precondition(choices.allows(once: false) == !required)
+                precondition(choices.allows(once: true) == eligible)
+            }
+        }
+        print("PASS: view-once selection cannot fall back to normal delivery")
+        let large = CGContext(data: nil, width: 3200, height: 1600, bitsPerComponent: 8,
+                              bytesPerRow: 12800, space: CGColorSpaceCreateDeviceRGB(),
+                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let tagged = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(tagged, "public.jpeg" as CFString, 1, nil)!
+        let tags: [CFString: Any] = [
+            kCGImagePropertyOrientation: 6,
+            kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 12.34, kCGImagePropertyGPSLatitudeRef: "N"],
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFArtist: "Sensitive"]
+        ]
+        CGImageDestinationAddImage(destination, large.makeImage()!, tags as CFDictionary)
+        precondition(CGImageDestinationFinalize(destination))
+        func metadata(_ bytes: Data) -> [CFString: Any] {
+            let source = CGImageSourceCreateWithData(bytes as CFData, nil)!
+            return CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as! [CFString: Any]
+        }
+        precondition(metadata(tagged as Data)[kCGImagePropertyGPSDictionary] != nil)
+        let upload = try TelegramPhotoUpload.prepare(tagged as Data)
+        precondition(upload.width == 800 && upload.height == 1600)
+        let cleaned = metadata(upload.jpeg)
+        precondition(cleaned[kCGImagePropertyGPSDictionary] == nil)
+        precondition(cleaned[kCGImagePropertyTIFFDictionary] == nil)
+        precondition(cleaned[kCGImagePropertyPixelWidth] as? Int == 800)
+        precondition(cleaned[kCGImagePropertyPixelHeight] as? Int == 1600)
+        precondition((try? TelegramPhotoUpload.prepare(Data("bad image".utf8))) == nil)
+        print("PASS: Telegram upload orientation, resizing, metadata removal and invalid input")
         let client = TDLibManager.shared.client!
         let ready = File(1, jpg.path, complete: true)
         client.responses[1] = ready

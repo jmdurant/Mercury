@@ -633,13 +633,12 @@ struct GatewayConversation: View {
         .onChange(of: LiveVoiceService.shared.conversationAgentID) { previous, next in
             if previous == agentID && next == nil { chat.refreshAfterVoice(agentID: agentID) }
         }
-        .onChange(of: chat.failedDraft) { _, text in if let text, draft.isEmpty { draft = text } }
         .onChange(of: node.status) { _, status in
             if status == .connected && phase == .active { connect() }
             if status == .pending || status == .error { chat.fail(node.lastEvent) }
         }
         .onChange(of: phase) { _, state in
-            if state == .background { chat.close() }
+            if state == .background { chat.suspend() }
             if state == .active && node.status == .connected && !chat.ready { connect() }
         }
     }
@@ -673,6 +672,17 @@ struct GatewayConversation: View {
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 6) {
+                if let failed = chat.failedDraft {
+                    Text("Delivery unconfirmed. Check history before sending again.").font(.caption)
+                    Text(verbatim: failed).lineLimit(2)
+                    HStack {
+                        Button(draft.isEmpty ? "Restore draft" : "Append to draft") {
+                            draft = draft.isEmpty ? failed : draft + "\n" + failed
+                            chat.discardFailedDraft()
+                        }
+                        Button("Dismiss") { chat.discardFailedDraft() }
+                    }
+                }
                 composer
             }
             .padding(.horizontal)
@@ -689,7 +699,7 @@ struct GatewayConversation: View {
                 #endif
             Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
                 .accessibilityLabel("Send")
-                .disabled(!chat.ready || chat.waiting || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!chat.ready || chat.waiting || chat.failedDraft != nil || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 
@@ -711,7 +721,7 @@ struct GatewayConversation: View {
     }
 
     private func send() {
-        if chat.send(draft) { draft = "" }
+        if chat.failedDraft == nil, chat.send(draft) { draft = "" }
     }
 }
 

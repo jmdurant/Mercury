@@ -5,9 +5,12 @@ import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.Intent
+import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
@@ -27,11 +30,21 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import java.lang.ref.WeakReference
 
-interface TelegramPhotoHost { fun choosePhoto(chat: Long, title: String, allowOnce: Boolean) }
+interface TelegramPhotoHost { fun choosePhoto(chat: Long, title: String, allowOnce: Boolean, caption: String, accepted: (String) -> Unit) }
 
 interface HealthAccessHost { fun reviewHealthAccess() }
 
 object AndroidDeviceBridge {
+    fun copyMessage(context: Context, text: String) {
+        mainHandler.post {
+            val clip = ClipData.newPlainText("Message", text)
+            clip.description.extras = android.os.PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+        }
+    }
+
     private const val PREFS_NAME = "agentondemand_secure_prefs"
     private const val CHANNEL_ALERTS = "agent_alerts"
     private const val SERVICE_TYPE = "_openclaw-gw._tcp."
@@ -50,8 +63,8 @@ object AndroidDeviceBridge {
         if (activityRef?.get() === activity) activityRef = null
     }
 
-    fun choosePhoto(chat: Long, title: String, allowOnce: Boolean) {
-        mainHandler.post { (activityRef?.get() as? TelegramPhotoHost)?.choosePhoto(chat, title, allowOnce) }
+    fun choosePhoto(chat: Long, title: String, allowOnce: Boolean, caption: String, accepted: (String) -> Unit) {
+        mainHandler.post { (activityRef?.get() as? TelegramPhotoHost)?.choosePhoto(chat, title, allowOnce, caption, accepted) }
     }
 
     fun selectLauncher(callback: (String) -> Unit) {
@@ -213,19 +226,104 @@ object AndroidDeviceBridge {
         return if (model.startsWith(manufacturer, ignoreCase = true)) model else "$manufacturer $model".trim()
     }
 
+    fun focusSummary(context: Context): String {
+        val filter = runCatching { context.getSystemService(NotificationManager::class.java)?.currentInterruptionFilter }
+            .getOrNull() ?: NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+        return describeFilter(filter)
+    }
+
+    private fun describeFilter(filter: Int): String = when (filter) {
+        NotificationManager.INTERRUPTION_FILTER_ALL -> "Do Not Disturb is off."
+        NotificationManager.INTERRUPTION_FILTER_PRIORITY -> "Do Not Disturb is on (priority only)."
+        NotificationManager.INTERRUPTION_FILTER_ALARMS -> "Do Not Disturb is on (alarms only)."
+        NotificationManager.INTERRUPTION_FILTER_NONE -> "Do Not Disturb is on (total silence)."
+        else -> "Do Not Disturb status is unavailable."
+    }
+
+    fun altitudeSummary(context: Context): String {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            return "Precise location permission is required for altitude."
+        }
+        return describeAltitude(cachedLocations(context), android.os.SystemClock.elapsedRealtimeNanos())
+    }
+
+    private fun cachedLocations(context: Context): List<Location> = runCatching {
+        val manager = context.getSystemService(LocationManager::class.java)
+        if (manager == null || !manager.isLocationEnabled) return@runCatching emptyList<Location>()
+        manager.getProviders(true).mapNotNull { provider ->
+            runCatching { manager.getLastKnownLocation(provider) }.getOrNull()
+        }
+    }.getOrDefault(emptyList())
+
+    private fun freshLocations(readings: List<Location>, now: Long): List<Location> =
+        readings.filter {
+            val timestamp = it.elapsedRealtimeNanos
+            timestamp > 0 && timestamp <= now && now - timestamp <= 300_000_000_000L &&
+                it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0
+        }.sortedWith(compareByDescending<Location> { it.elapsedRealtimeNanos }.thenBy {
+            if (it.hasAccuracy() && it.accuracy.isFinite() && it.accuracy >= 0) it.accuracy else Float.MAX_VALUE
+        })
+
+    // Use a fresh cached fix only. Never infer sea level from an ellipsoid
+    // height, or treat Location's default zero as an actual measurement.
+    private fun describeAltitude(readings: List<Location>, now: Long): String {
+        for (fix in freshLocations(readings, now)) {
+            val timestamp = fix.elapsedRealtimeNanos
+            val age = (now - timestamp) / 1_000_000_000L
+            val meters: Double
+            val reference: String
+            val accuracy: Float?
+            if (Build.VERSION.SDK_INT >= 34 && fix.hasMslAltitude() && fix.mslAltitudeMeters.isFinite()) {
+                meters = fix.mslAltitudeMeters
+                reference = "mean sea level"
+                accuracy = if (fix.hasMslAltitudeAccuracy()) fix.mslAltitudeAccuracyMeters else null
+            } else if (fix.hasAltitude() && fix.altitude.isFinite()) {
+                meters = fix.altitude
+                reference = "WGS84 ellipsoid"
+                accuracy = if (fix.hasVerticalAccuracy()) fix.verticalAccuracyMeters else null
+            } else continue
+            val margin = accuracy?.takeIf { it.isFinite() && it >= 0 }?.let { " ± ${kotlin.math.ceil(it.toDouble()).toLong()} m" }.orEmpty()
+            val height = java.lang.Math.round(meters)
+            val feet = java.lang.Math.round(meters / 0.3048)
+            return "Altitude: $height m$margin ($feet ft) relative to $reference. Location fix from $age s ago."
+        }
+        return "No location fix with altitude in the last five minutes."
+    }
+
     fun lastKnownLocation(context: Context): String {
         val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!hasFine && !hasCoarse) return ""
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return ""
-        val providers = lm.getProviders(true)
-        var best: Location? = null
-        for (provider in providers) {
-            val loc = runCatching { lm.getLastKnownLocation(provider) }.getOrNull() ?: continue
-            if (best == null || loc.accuracy < best.accuracy) best = loc
-        }
-        val chosen = best ?: return ""
+        val chosen = freshLocations(cachedLocations(context), android.os.SystemClock.elapsedRealtimeNanos()).firstOrNull() ?: return ""
         return "${chosen.latitude},${chosen.longitude}"
+    }
+
+    private fun cityLabel(city: String?, region: String?): String {
+        fun clean(value: String?) = value?.trim()?.takeIf { it.length in 1..100 && it.none(Char::isISOControl) }
+        val locality = clean(city) ?: return ""
+        val state = clean(region)?.takeUnless { it.equals(locality, ignoreCase = true) }
+        return listOfNotNull(locality, state).joinToString(", ")
+    }
+
+    // Only used for opted-in Telegram replies. Do not block the UI or send street-level coordinates.
+    fun lookupCity(context: Context, lat: Double, lon: Double, result: (String) -> Unit) {
+        if (Build.VERSION.SDK_INT < 33 || !Geocoder.isPresent()) { result(""); return }
+        val handler = Handler(Looper.getMainLooper())
+        val done = java.util.concurrent.atomic.AtomicBoolean()
+        fun finish(value: String) { if (done.compareAndSet(false, true)) result(value) }
+        val timeout = Runnable { finish("") }
+        handler.postDelayed(timeout, 2500L)
+        runCatching {
+            Geocoder(context).getFromLocation(kotlin.math.round(lat * 100) / 100, kotlin.math.round(lon * 100) / 100, 1,
+                object : Geocoder.GeocodeListener {
+                    override fun onGeocode(addresses: MutableList<android.location.Address>) {
+                        val place = addresses.firstOrNull()
+                        finish(cityLabel(place?.locality, place?.adminArea))
+                        handler.removeCallbacks(timeout)
+                    }
+                    override fun onError(errorMessage: String?) { finish(""); handler.removeCallbacks(timeout) }
+                })
+        }.onFailure { finish(""); handler.removeCallbacks(timeout) }
     }
 
     fun postNotification(context: Context, title: String, body: String, critical: Boolean): Boolean {

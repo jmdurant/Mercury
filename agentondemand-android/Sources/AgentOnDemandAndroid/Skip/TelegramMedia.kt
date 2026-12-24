@@ -15,7 +15,9 @@ import java.io.File
 /** A single local audio session. Voice notes never use the live agent transport. */
 object TelegramMedia {
     private val main = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // Dispatch downloads on the next main-loop turn. An immediate failure
+    // must not advance the queue before the current Job has been assigned.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private data class Recording(val recorder: MediaRecorder, val chat: Long, val file: File, val start: Long)
     private data class Note(val chat: Long, val message: Long, val file: Int)
     private var recording: Recording? = null
@@ -91,10 +93,11 @@ object TelegramMedia {
     private fun playNext(context: Context) {
         val note = queue.removeFirstOrNull() ?: return
         current = note
-        AndroidTdlibHelper.emit("playing", note.chat.toString() + ":" + note.message)
+        val key = note.chat.toString() + ":" + note.message
+        AndroidTdlibHelper.emit("loading_note", key)
         download = scope.launch {
             try {
-                val path = AndroidTdlibHelper.filePath(note.file)
+                val path = withTimeoutOrNull(20_000L) { AndroidTdlibHelper.filePath(note.file) }.orEmpty()
                 if (current !== note) return@launch
                 check(path.isNotBlank())
                 val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -113,7 +116,10 @@ object TelegramMedia {
                 audio.setOnPreparedListener {
                     if (current === note) {
                         runCatching { it.start() }
-                            .onSuccess { AndroidTdlibHelper.listened(note.chat, note.message) }
+                            .onSuccess {
+                                AndroidTdlibHelper.emit("playing", key)
+                                AndroidTdlibHelper.listened(note.chat, note.message)
+                            }
                             .onFailure { complete(context, note, true) }
                     }
                 }
@@ -140,6 +146,18 @@ object TelegramMedia {
         focus?.let { (manager, request) -> manager.abandonAudioFocusRequest(request) }
         focus = null
         AndroidTdlibHelper.emit("playing", "")
+    }
+
+    // Autoplay can queue notes from chats other than the visible one.
+    // Remove only the affected messages and keep the remaining order.
+    fun removeDeleted(context: Context, chat: Long, deleted: Set<Long>) {
+        queue.removeAll { it.chat == chat && it.message in deleted }
+        val active = current ?: return
+        if (active.chat != chat || active.message !in deleted) return
+        download?.cancel()
+        download = null
+        releasePlayer()
+        playNext(context)
     }
 
     fun stopPlaying() {

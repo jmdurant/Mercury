@@ -1,50 +1,38 @@
-//
-//  ChatSearchSubpage.swift
-//  Mercury Watch App
-//
-//  Created on 14/03/26.
-//
-
 import SwiftUI
+import AgentCore
 
-struct ChatSearchSubpage: View {
-
-    @State var vm: ChatSearchViewModel
+struct TelegramSearchList: View {
+    @State var search: TelegramSearch
+    let deleted: Set<Int64>
+    let register: (TelegramSearch) -> Void
+    @State private var text = ""
 
     var body: some View {
         List {
-            if vm.isSearching {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-            }
-
-            ForEach(vm.results) { result in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text(result.senderName)
-                            .font(.caption)
-                            .fontWeight(.semibold)
-                        Spacer()
-                        Text(result.date)
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                    Text(result.preview)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
+            let visible = search.results.filter { !deleted.contains($0.id) }
+            ForEach(visible) { hit in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: hit.sender).font(.caption.bold())
+                    Text(Date(timeIntervalSince1970: TimeInterval(hit.date)), format: .dateTime.year().month().day().hour().minute())
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Text(verbatim: hit.preview).font(.callout).lineLimit(4)
                 }
             }
-
-            if !vm.isSearching && vm.results.isEmpty && !vm.query.isEmpty {
-                ContentUnavailableView.search(text: vm.query)
+            if search.loading {
+                ProgressView()
+            } else if search.failed {
+                Button("Retry search") { search.more() }
+            } else if !search.query.isEmpty {
+                if visible.isEmpty {
+                    Text(search.hasMore ? "No visible matches yet" : "No visible matches")
+                }
+                if search.hasMore { Button("Search older messages") { search.more() } }
             }
         }
-        .listStyle(.carousel)
         .navigationTitle("Search")
-        .searchable(text: $vm.query, prompt: "Search messages")
-        .onChange(of: vm.query) {
-            vm.search()
-        }
+        .searchable(text: $text, prompt: "Search messages")
+        .onChange(of: text) { _, value in search.search(value) }
+        .onAppear { register(search) }
+        .onDisappear { search.clear() }
     }
 }

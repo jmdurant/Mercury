@@ -130,7 +130,9 @@
 		I00SCH012D11000000000001 /* SearchPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = I00SCH002D11000000000001 /* SearchPage.swift */; };
 		I00SCH032D11000000000002 /* SearchViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = I00SCH022D11000000000002 /* SearchViewModel.swift */; };
 		I00SCH052D11000000000003 /* ChatSearchSubpage.swift in Sources */ = {isa = PBXBuildFile; fileRef = I00SCH042D11000000000003 /* ChatSearchSubpage.swift */; };
+		9CA1D340B5AA26F070C93702 /* ChatSearchSubpage.swift in Sources */ = {isa = PBXBuildFile; fileRef = I00SCH042D11000000000003 /* ChatSearchSubpage.swift */; };
 		I00SCH072D11000000000004 /* ChatSearchViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = I00SCH062D11000000000004 /* ChatSearchViewModel.swift */; };
+		9CA1D340B5AA26F070C93802 /* ChatSearchViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = I00SCH062D11000000000004 /* ChatSearchViewModel.swift */; };
 		C00WID072D0B000000000004 /* MercuryWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00WID062D0B000000000004 /* MercuryWidget.swift */; };
 		C00WID092D0B000000000005 /* MercuryWidgetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00WID082D0B000000000005 /* MercuryWidgetViews.swift */; };
 		C00WID0B2D0B000000000006 /* SharedDataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00WID002D0B000000000001 /* SharedDataStore.swift */; };
@@ -1408,6 +1410,8 @@
 				DDC1A000000000000000004B /* SharedDataStore.swift in Sources */,
 				DDC1A000000000000000004C /* UnreadCountBridge.swift in Sources */,
 				9CA1D340B5AA26F070C93502 /* TelegramChatList.swift in Sources */,
+				9CA1D340B5AA26F070C93802 /* ChatSearchViewModel.swift in Sources */,
+				9CA1D340B5AA26F070C93702 /* ChatSearchSubpage.swift in Sources */,
 				9CA1D340B5AA26F070C93602 /* TelegramMessagePhoto.swift in Sources */,
 				DDC1A000000000000000004D /* ChatFolder.swift in Sources */,
 				DDC1A000000000000000004E /* AppState.swift in Sources */,

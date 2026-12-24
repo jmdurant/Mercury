@@ -5,8 +5,8 @@ final class OpenClawChatTests: XCTestCase {
     private let chat = OpenClawChat()
     private let socket = MockWebSocketTransport()
 
-    private func start(_ socket: MockWebSocketTransport, writable: Bool = true) {
-        chat.start(agentID: "Nurse-Claw", client: socket, writable: writable,
+    private func start(_ socket: MockWebSocketTransport, writable: Bool = true, gateway: String = "first") {
+        chat.start(agentID: "Nurse-Claw", client: socket, writable: writable, gateway: gateway,
                    parameters: { ["nonce": $0, "role": "operator"] }, connect: { _ in })
         XCTAssertFalse(chat.send("too early"))
         socket.authenticate()
@@ -90,6 +90,60 @@ final class OpenClawChatTests: XCTestCase {
         XCTAssertTrue(chat.ready)
         XCTAssertEqual(chat.messages.count, 2)
         XCTAssertFalse(new.sent.contains { $0["method"] as? String == "chat.send" })
+    }
+
+    func testSuspendedPendingSendIsScopedAndNeverReplayed() {
+        start(socket)
+        XCTAssertTrue(chat.send("check first"))
+        chat.suspend()
+        XCTAssertTrue(socket.closed)
+        XCTAssertTrue(chat.messages.isEmpty)
+        XCTAssertEqual(chat.failedDraft, "check first")
+        let next = MockWebSocketTransport()
+        start(next)
+        XCTAssertEqual(chat.failedDraft, "check first")
+        XCTAssertFalse(next.sent.contains { $0["method"] as? String == "chat.send" })
+        chat.discardFailedDraft()
+        XCTAssertNil(chat.failedDraft)
+        XCTAssertTrue(chat.send("another"))
+        chat.suspend()
+        start(MockWebSocketTransport(), gateway: "second")
+        XCTAssertNil(chat.failedDraft)
+        XCTAssertTrue(chat.send("private"))
+        chat.suspend()
+        chat.start(agentID: "other", client: MockWebSocketTransport(), writable: true, gateway: "second",
+                   parameters: { _ in [:] }, connect: { _ in })
+        XCTAssertNil(chat.failedDraft)
+        chat.close()
+    }
+
+    func testAcknowledgedAndStreamingTurnsAreNotRestored() {
+        start(socket)
+        XCTAssertTrue(chat.send("accepted"))
+        socket.reply(method: "chat.send", payload: ["runId": "one"])
+        chat.suspend()
+        XCTAssertNil(chat.failedDraft)
+        let next = MockWebSocketTransport()
+        start(next)
+        XCTAssertTrue(chat.send("streaming"))
+        let id = next.sent.last?["id"] as? String ?? ""
+        next.deliver(["type": "event", "event": "chat", "payload": [
+            "sessionKey": chat.sessionKey, "runId": id, "state": "delta",
+            "message": ["role": "assistant", "content": "In progress"]
+        ]])
+        XCTAssertEqual(chat.reply, "In progress")
+        chat.fail("offline")
+        XCTAssertNil(chat.failedDraft)
+        chat.close()
+    }
+
+    func testExplicitCloseDiscardsRecovery() {
+        start(socket)
+        XCTAssertTrue(chat.send("unsent"))
+        chat.fail("disconnected")
+        chat.close()
+        start(MockWebSocketTransport())
+        XCTAssertNil(chat.failedDraft)
     }
 
     func testReadOnlyAndPendingApproval() {

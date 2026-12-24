@@ -7,6 +7,7 @@
 
 import Foundation
 import TDLibKit
+import AgentCore
 import SwiftUI
 
 @Observable
@@ -22,6 +23,9 @@ class ChatDetailViewModel: TDLibViewModel {
     var canLink = false
     var isLoadingInitialMessages: Bool = false
     var isLoadingMoreMessages: Bool = false
+    var historyCursor: Int64 = 0
+    var historyEnded = false
+    var historyFailed = false
     
     var showAudioMessageView: Bool = false
     var showStickersView: Bool = false {
@@ -34,6 +38,7 @@ class ChatDetailViewModel: TDLibViewModel {
     var showOptionsView: Bool = false
     var showChatInfoView: Bool = false
     var showLocationView: Bool = false
+    @ObservationIgnored weak var activeSearch: TelegramSearch?
     var showSearchView: Bool = false
     var showQuickReply: Bool = false
     var showPTTView: Bool = false
@@ -49,7 +54,10 @@ class ChatDetailViewModel: TDLibViewModel {
     var sendService: SendMessageService?
     var lastReadInboxMessageId: Int64?
     
-    var replyingToMessageId: Int64?
+    var sendingText = false
+    var failedText: String?
+    var failedReplyId: Int64?
+    var showSendFailure = false
     var chatAction: ChatAction?
     var chatActionTimer: Timer?
     
@@ -61,6 +69,7 @@ class ChatDetailViewModel: TDLibViewModel {
     var autoDelete = 0
     var savingTimer = false
     var timerFailed = false
+    var reactionFailed = false
     var showAutoDeleteDialog: Bool = false
     
     init(chatId: Int64) {
@@ -92,7 +101,7 @@ class ChatDetailViewModel: TDLibViewModel {
             do {
              
                 guard let chat = try await TDLibManager.shared.client?.getChat(chatId: self.chatId)
-                else { return }
+                else { throw CancellationError() }
                 
                 var initialSecret: SecretChat?
                 if case .chatTypeSecret(let info) = chat.type {
@@ -121,24 +130,18 @@ class ChatDetailViewModel: TDLibViewModel {
                     self.autoDelete = chat.messageAutoDeleteTime
                 }
                 
-                let newMessages = await self.requestMessages(firstBatch: true)
-                await MainActor.run {
-                    for msg in newMessages {
-                        self.insertMessage(at: .first, message: msg)
-                    }
-                    
-                    withAnimation {
-                        self.isLoadingInitialMessages = false
-                    }
-                }
-                
+                await self.loadHistoryPage()
+                await MainActor.run { self.isLoadingInitialMessages = false }
             } catch {
                 self.logger.log(error, level: .error)
-                self.isLoadingInitialMessages = false
+                await MainActor.run {
+                    self.historyFailed = true
+                    self.isLoadingInitialMessages = false
+                }
             }
         }
     }
-    
+
     override func updateHandler(update: Update) {
         super.updateHandler(update: update)
         DispatchQueue.main.async {
@@ -153,14 +156,15 @@ class ChatDetailViewModel: TDLibViewModel {
                 self.updateMessageSendFailed(update)
             case .updateMessageSendSucceeded(let update):
                 self.updateMessageSendSucceeded(update)
-            case .updateMessageContent(let update):
+            case .updateMessageContent(let update) where update.chatId == self.chatId:
+                self.activeSearch?.invalidate(update.messageId)
                 self.updateMessageContent(messageId: update.messageId)
             case .updateMessageInteractionInfo(let update):
                 self.updateMessageInteractionInfo(update)
             case .updateChatReadOutbox(let update):
                 self.updateChatReadOutbox(update)
-            case .updateMessageContentOpened(let update):
-                self.updateMessageContentOpened(update)
+            case .updateMessageContentOpened(let update) where update.chatId == self.chatId:
+                self.updateMessageContent(messageId: update.messageId)
             case .updateChatBlockList(let list):
                 self.updateChatBlockList(list)
             case .updateChatMessageAutoDeleteTime(let timer) where timer.chatId == self.chatId:

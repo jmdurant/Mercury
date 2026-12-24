@@ -27,12 +27,12 @@ extension MessageContent {
         case .messageDocument(let doc):
             stringMessage = "📎 \(doc.document.fileName)"
         case .messageVideo(let message):
-            let caption = message.caption.text
+            let caption = message.caption.visibleText
             stringMessage = "📹 \(caption.isEmpty ? "Video" : caption)"
         case .messageVideoNote(_):
             stringMessage = "📺 Video message"
         case .messageAnimation(let message):
-            let caption = message.caption.text
+            let caption = message.caption.visibleText
             stringMessage = "📹 \(caption.isEmpty ? "GIF" : caption)"
         case .messageContact(let message):
             stringMessage = "👤 \(message.contact.firstName) \(message.contact.lastName)"
@@ -53,7 +53,7 @@ extension MessageContent {
         case .messagePinMessage(_):
             stringMessage = "📌 Pinned a message"
         default:
-            stringMessage = "\(self)"
+            stringMessage = "Message"
         }
         
         return AttributedString(stringMessage)

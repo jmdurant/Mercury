@@ -175,7 +175,7 @@ class AutoResponderService: TDLibManagerProtocol {
     func updateHandler(update: Update) {
         guard case .updateNewMessage(let msg) = update else { return }
         let message = msg.message
-        guard !message.isOutgoing, !message.hidesPreview,
+        guard !message.isOutgoing, !message.hidesPreview, !message.containsSpoiler,
               AutoResponderStore.isFocusAutoReplyEnabled || AutoResponderStore.isAssistantChat(message.chatId) else { return }
         Task { @MainActor in
             guard let chat = try? await TDLibManager.shared.client?.getChat(chatId: message.chatId),

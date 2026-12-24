@@ -7,60 +7,31 @@
 
 import SwiftUI
 import TDLibKit
+import AgentCore
 
 extension ChatDetailViewModel {
     
-    func requestMessages(fromId: Int64? = nil, firstBatch: Bool = false, limit: Int = 10) async -> [MessageModel] {
-        
-        self.logger.log("Loading \(limit) \(firstBatch ? "initial" : "more") messages")
-        
-        do {
-            
-            let result = try await TDLibManager.shared.client?.getChatHistory(
-                chatId: self.chatId,
-                fromMessageId: fromId,
-                limit: limit,
-                offset: 0,
-                onlyLocal: false
-            )
-            
-            let data: [Message] = result?.messages ?? []
-            
-            var newMessages: [MessageModel] = []
-            for msg in data {
-                newMessages.append(await self.messageModelFrom(msg))
-            }
-            
-            if newMessages.count == 1 && firstBatch {
-                newMessages += await self.requestMessages(fromId: newMessages.first?.id)
-            }
-            
-            // Add date pill between messages
-            for (index, msg) in newMessages.enumerated() {
-                
-                guard index + 1 < newMessages.count else { continue }
-                
-                // check if the next message is from a different day
-                let nextDate = newMessages[index + 1].date
-                let currentDate = msg.date
-                if !Calendar.current.isDate(nextDate, inSameDayAs: currentDate) {
-                    newMessages.insert(
-                        await self.dateSeparatorFor(currentDate),
-                        at: index + 1
-                    )
-                }
-                
-            }
-            
-            return newMessages
-            
-        } catch {
-            self.logger.log(error, level: .error)
-            return []
+    @MainActor func loadHistoryPage() async {
+        guard !isLoadingMoreMessages, !historyEnded else { return }
+        isLoadingMoreMessages = true
+        defer { isLoadingMoreMessages = false }
+        let page = await TelegramHistory.messages(chat: chatId, before: historyCursor, limit: 10)
+        var rows: [MessageModel] = []
+        for message in page.rows {
+            rows.append(await messageModelFrom(message))
         }
-        
+        guard !Task.isCancelled else { return }
+        historyCursor = page.cursor
+        historyFailed = page.failed
+        historyEnded = page.exhausted
+        for i in rows.indices {
+            if let source = rows[i].reply?.originalID, deletedMessageIDs.contains(source) {
+                rows[i].reply = .unavailable
+            }
+        }
+        messages = TelegramDelivery.merge(history: rows, live: messages, retired: deletedMessageIDs)
     }
-    
+
     func messageModelFrom(_ message: Message) async -> MessageModel {
         
         let date = Date(fromUnixTimestamp: message.date)
@@ -86,26 +57,16 @@ extension ChatDetailViewModel {
         )
     }
     
-    func dateSeparatorFor(_ currentDate: Foundation.Date) async -> MessageModel {
-        let dateString = LocalizedStringKey(currentDate.dayDescription)
-        let content = MessageModel.MessageContent.pill(
-            title: nil,
-            description: dateString
-        )
-        
-        return MessageModel(
-            id: Int64(currentDate.timeIntervalSince1970),
-            date: currentDate,
-            content: content
-        )
-    }
-    
     @MainActor
     func insertMessage(at: InsertAt, message: MessageModel) {
         
-        guard !deletedMessageIDs.contains(message.id), message.stateStyle != .failed
+        guard !deletedMessageIDs.contains(message.id)
         else { return }
         
+        var message = message
+        if let original = message.reply?.originalID, deletedMessageIDs.contains(original) {
+            message.reply = .unavailable
+        }
         // if message has been already shown, update it by removing the old one
         self.messages.removeAll(where: { $0.id == message.id })
         
@@ -151,6 +112,7 @@ extension ChatDetailViewModel {
     func stateStyleFrom(_ message: Message) async -> MessageModel.StateStyle? {
 
         if !message.isOutgoing { return nil }
+        if message.deliveryFailed { return .failed }
         
         let chat = try? await TDLibManager.shared.client?.getChat(chatId: message.chatId)
         
@@ -168,11 +130,9 @@ extension ChatDetailViewModel {
     }
     
     func reactionsModelFrom(_ reactions:  [MessageReaction]) -> [ReactionModel] {
-        return reactions.map { reaction in
-            var emoji = "?"
-            if case .reactionTypeEmoji(let type) = reaction.type {
-                emoji = type.emoji
-            }
+        return reactions.compactMap { reaction in
+            guard case .reactionTypeEmoji(let type) = reaction.type else { return nil }
+            let emoji = type.emoji
             return ReactionModel(
                 emoji: emoji,
                 count: reaction.totalCount,
@@ -188,23 +148,19 @@ extension ChatDetailViewModel {
     }
     
     func replyModelFrom(_ reply: MessageReplyTo?, isOutgoing: Bool) async -> ReplyModel? {
-        if case .messageReplyToMessage(let replyId) = reply,
-           let replyMsg = try? await TDLibManager.shared.client?.getMessage(
-            chatId: replyId.chatId,
-            messageId: replyId.messageId
-        ) {
-            
-            return ReplyModel(
-                color: isOutgoing ? .white : Color(fromUserId: replyMsg.senderID),
-                title: await self.senderNameFrom(replyMsg).name,
-                text: replyMsg.description
-            )
-            
-        }
-        
-        return nil
+        guard case .messageReplyToMessage(let ref) = reply else { return nil }
+        guard ref.chatId == chatId, ref.messageId != 0, !isSecretChat,
+              let original = try? await TDLibManager.shared.client?.getMessage(chatId: chatId, messageId: ref.messageId),
+              original.canBeSaved, !original.hidesPreview, !original.protectAttachment, !original.mediaSpoiler
+        else { return .unavailable }
+        return ReplyModel(
+            color: isOutgoing ? .white : Color(fromUserId: original.senderID),
+            title: await senderNameFrom(original).name,
+            text: original.description,
+            originalID: ref.messageId
+        )
     }
-    
+
     func setMessageAsOpened(_ messageId: Int64) {
         Task.detached(priority: .background) {
             do {

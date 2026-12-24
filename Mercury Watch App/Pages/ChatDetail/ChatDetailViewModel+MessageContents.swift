@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import AgentCore
 import TDLibKit
 import SDWebImageWebPCoder
 import SDWebImageLottieCoder
@@ -17,7 +18,7 @@ extension ChatDetailViewModel {
         switch msg.content {
             
         case .messageText(let message):
-            return .text(message.text.attributedString)
+            return .text(message.text.watchMessage)
             
         case .messageVoiceNote(let message):
             guard var model = await message.getModel()
@@ -26,7 +27,7 @@ extension ChatDetailViewModel {
             return .voiceNote(model: model)
             
         case .messagePhoto(let message):
-            return .photo(photo: message.photo, caption: message.caption.text)
+            return .photo(photo: message.photo, spoiler: message.hasSpoiler, caption: message.caption.watchMessage)
             
         case .messageSticker(let message):
             // Materialize the enum before switching. Xcode 27's Release
@@ -90,6 +91,7 @@ extension ChatDetailViewModel {
 extension MessageVoiceNote {
     func getModel() async -> VoiceNoteModel? {
         return VoiceNoteModel(
+            caption: caption.text.isEmpty ? nil : caption.watchMessage,
             isListened: self.isListened,
             getPlayer: {
                 guard let file = await FileService.getFilePath(for: voiceNote.voice),
@@ -124,7 +126,8 @@ extension MessageVideo {
         return VideoModel(
             thumbnail: thumbnail,
             autoplay: false,
-            caption: caption.text.isEmpty ? nil : caption.text,
+            spoilerID: hasSpoiler ? video.video.id : nil,
+            caption: caption.text.isEmpty ? nil : caption.watchMessage,
             getVideoURL: {
                 return await FileService.getFilePath(for: self.video.video)
             }
@@ -141,7 +144,8 @@ extension MessageAnimation {
         return VideoModel(
             thumbnail: thumbnail,
             autoplay: true,
-            caption: caption.text.isEmpty ? nil : caption.text,
+            spoilerID: hasSpoiler ? animation.animation.id : nil,
+            caption: caption.text.isEmpty ? nil : caption.watchMessage,
             getVideoURL: {
                 return await FileService.getFilePath(for: self.animation.animation)
             }
@@ -240,5 +244,31 @@ extension MessageVenue {
         default:
             return ("mapin", .red)
         }
+    }
+}
+
+private extension FormattedText {
+    var watchMessage: AttributedString {
+        guard entities.isEmpty else { return attributedString }
+        let raw = text
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        var result = AttributedString()
+        for segment in MessageSegment.parse(raw) {
+            if !result.characters.isEmpty { result.append(AttributedString("\n")) }
+            switch segment {
+            case .prose(_, let text):
+                result.append((try? AttributedString(markdown: text, options: options)) ?? AttributedString(text))
+            case .code(_, let language, let code):
+                if !language.isEmpty {
+                    var label = AttributedString(language + "\n")
+                    label.font = .caption2.monospaced()
+                    result.append(label)
+                }
+                var block = AttributedString(code)
+                block.font = .footnote.monospaced()
+                result.append(block)
+            }
+        }
+        return result.characters.isEmpty ? AttributedString(raw) : result
     }
 }

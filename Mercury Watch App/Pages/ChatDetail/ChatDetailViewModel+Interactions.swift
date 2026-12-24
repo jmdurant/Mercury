@@ -8,58 +8,66 @@
 import SwiftUI
 
 extension ChatDetailViewModel {
-    func onPressLoadMore(_ proxy: ScrollViewProxy) {
-        
-        withAnimation {
-            self.isLoadingMoreMessages = true
-        }
-        
-        Task.detached {
-            let lastMessage = self.messages.first
-            let newMessages = await self.requestMessages(fromId: lastMessage?.id)
-            
-            await MainActor.run {
-                
-                for msg in newMessages {
-                    self.insertMessage(at: .first, message: msg)
-                }
-                
-                withAnimation {
-                    proxy.scrollTo(lastMessage?.id, anchor: .bottom)
-                    self.isLoadingMoreMessages = false
-                }
+    @MainActor func onPressLoadMore(_ proxy: ScrollViewProxy) {
+        guard !isLoadingInitialMessages, !isLoadingMoreMessages else { return }
+        if sendService == nil { loadChatData(); return }
+        let anchor = messages.first?.id
+        Task {
+            await loadHistoryPage()
+            if let anchor, messages.first?.id != anchor {
+                proxy.scrollTo(anchor, anchor: .top)
             }
         }
     }
-    
+
     func onPressAvatar() {
         self.showChatInfoView = true
     }
     
-    func onPressTextInsert() {
-
-        self.chatAction = .chatActionTyping
-
-        WKApplication.shared()
-            .visibleInterfaceController?
-            .presentTextInputController(withSuggestions: [],
-                                        allowedInputMode: .allowEmoji) { result in
-
-                self.chatAction = nil
-                guard let result = result as? [String],
-                      let text = result.first
-                else { return }
-
-                if let replyId = self.replyingToMessageId {
-                    self.sendService?.sendReply(text, toMessageId: replyId)
-                    self.replyingToMessageId = nil
-                } else {
-                    self.sendService?.sendTextMessage(text)
-                }
-
-            }
+    func onPressTextInsert(replyingTo replyId: Int64? = nil) {
+        guard !sendingText else { return }
+        guard failedText == nil else { showSendFailure = true; return }
+        guard let controller = WKApplication.shared().visibleInterfaceController else { return }
+        chatAction = .chatActionTyping
+        controller.presentTextInputController(withSuggestions: [], allowedInputMode: .allowEmoji) { result in
+            self.chatAction = nil
+            guard let text = (result as? [String])?.first,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            self.submitText(text, replyingTo: replyId)
+        }
     }
-    
+
+    func submitText(_ text: String, replyingTo replyId: Int64?) {
+        guard !sendingText else { return }
+        if let replyId, deletedMessageIDs.contains(replyId) {
+            failedText = text
+            failedReplyId = replyId
+            showSendFailure = true
+            HapticService.actionFailed()
+            return
+        }
+        sendingText = true
+        Task { @MainActor in
+            defer { sendingText = false }
+            do {
+                guard let sendService else { throw URLError(.notConnectedToInternet) }
+                try await sendService.sendTextMessage(text, replyingTo: replyId)
+                discardFailedText()
+                HapticService.messageSent()
+            } catch {
+                failedText = text
+                failedReplyId = replyId
+                showSendFailure = true
+                HapticService.actionFailed()
+            }
+        }
+    }
+
+    func discardFailedText() {
+        failedText = nil
+        failedReplyId = nil
+    }
+
     func onPressVoiceRecording() {
         self.chatAction = .chatActionRecordingVoiceNote
         self.showAudioMessageView = true
@@ -82,8 +90,16 @@ extension ChatDetailViewModel {
         case .thumbsUp, .heart, .fire:
             guard let lastReceived = messages.last(where: { !$0.isOutgoing }),
                   let emoji = action.emoji else { return }
-            sendService?.sendReaction(emoji, chatId: chatId, messageId: lastReceived.id)
-            HapticService.reactionReceived()
+            guard let sendService else { return }
+            Task { @MainActor in
+                do {
+                    try await sendService.changeReaction(chatId: chatId, messageId: lastReceived.id, emoji: emoji, remove: false)
+                    HapticService.reactionReceived()
+                } catch {
+                    HapticService.actionFailed()
+                    reactionFailed = true
+                }
+            }
 
         case .markRead:
             Task {

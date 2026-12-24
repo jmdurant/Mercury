@@ -1,80 +1,57 @@
-//
-//  ChatSearchViewModel.swift
-//  Mercury Watch App
-//
-//  Created on 14/03/26.
-//
-
 import Foundation
 import TDLibKit
+import AgentCore
 
-@Observable
-class ChatSearchViewModel {
-
-    let chatId: Int64
-    var query: String = ""
-    var results: [SearchResult] = []
-    var isSearching: Bool = false
-
-    private let logger = LoggerService(ChatSearchViewModel.self)
-    private var searchTask: Task<Void, Never>?
-
-    struct SearchResult: Identifiable {
-        let id: Int64
-        let senderName: String
-        let preview: String
-        let date: String
-    }
-
-    init(chatId: Int64) {
-        self.chatId = chatId
-    }
-
-    func search() {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else {
-            results = []
-            return
-        }
-
-        searchTask?.cancel()
-        searchTask = Task {
-            await MainActor.run { isSearching = true }
-
-            do {
-                guard let result = try await TDLibManager.shared.client?.searchChatMessages(
-                    chatId: chatId,
-                    filter: nil,
-                    fromMessageId: 0,
-                    limit: 20,
-                    offset: 0,
-                    query: trimmed,
-                    senderId: nil,
-                    topicId: nil
-                ) else { return }
-
-                var items: [SearchResult] = []
-                for message in result.messages {
-                    let senderName = await message.senderId.username() ?? "Unknown"
-                    let date = Date(timeIntervalSince1970: TimeInterval(message.date))
-                    let preview = String(message.description.characters.prefix(80))
-
-                    items.append(SearchResult(
-                        id: message.id,
-                        senderName: senderName,
-                        preview: preview,
-                        date: date.formatted(.dateTime.month().day().hour().minute())
-                    ))
-                }
-
-                await MainActor.run {
-                    self.results = items
-                    self.isSearching = false
-                }
-            } catch {
-                logger.log(error, level: .error)
-                await MainActor.run { isSearching = false }
+extension TelegramSearch {
+    static func apple(chat: Int64, secret: Bool) -> TelegramSearch {
+        TelegramSearch(chat: chat) { chat, query, cursor in
+            guard let client = TDLibManager.shared.client else { throw CancellationError() }
+            let batch: [Message]
+            let next: String
+            #if os(watchOS)
+            // The Watch runs without TDLib's message database. Scan one bounded page per request.
+            let page = await TelegramHistory.messages(chat: chat, before: Int64(cursor) ?? 0, limit: 60)
+            if page.failed && page.rows.isEmpty { throw CancellationError() }
+            batch = Array(page.rows.reversed())
+            next = page.exhausted ? "" : String(page.cursor)
+            #else
+            if secret {
+                let page = try await client.searchSecretMessages(chatId: chat, filter: nil, limit: 30,
+                                                                 offset: cursor, query: query)
+                batch = page.messages
+                next = page.nextOffset
+            } else {
+                let page = try await client.searchChatMessages(chatId: chat, filter: nil,
+                    fromMessageId: Int64(cursor) ?? 0, limit: 30, offset: 0, query: query, senderId: nil, topicId: nil)
+                batch = page.messages
+                next = page.nextFromMessageId == 0 ? "" : String(page.nextFromMessageId)
             }
+            #endif
+            var hits: [Hit] = []
+            for message in batch {
+                try Task.checkCancellation()
+                guard message.chatId == chat, !message.hidesPreview, !message.protectAttachment,
+                      !message.containsSpoiler else { continue }
+                let text: String
+                switch message.content {
+                case .messageText(let value): text = value.text.visibleText
+                case .messagePhoto(let value): text = value.caption.visibleText
+                case .messageVideo(let value): text = value.caption.visibleText
+                case .messageAnimation(let value): text = value.caption.visibleText
+                case .messageVoiceNote(let value): text = value.caption.visibleText
+                case .messageDocument(let value): text = value.caption.containsSpoiler ? "" : value.caption.visibleText
+                case .messageAudio(let value): text = value.caption.containsSpoiler ? "" : value.caption.visibleText
+                default: continue
+                }
+                guard !text.isEmpty else { continue }
+                #if os(watchOS)
+                guard text.localizedCaseInsensitiveContains(query) else { continue }
+                #endif
+                let sender = message.isOutgoing ? "You" : await message.senderId.username() ?? "Message"
+                hits.append(Hit(id: message.id, chat: chat, sender: sender, preview: text, date: message.date))
+            }
+            guard client === TDLibManager.shared.client else { throw CancellationError() }
+            return Page(hits: hits, next: next)
         }
     }
 }

@@ -32,7 +32,7 @@ class PTTService: NSObject, TDLibManagerProtocol {
         guard case .updateNewMessage(let msg) = update else { return }
         let message = msg.message
 
-        guard !message.isOutgoing, !message.hidesPreview,
+        guard !message.isOutgoing, !message.hidesPreview, !message.containsSpoiler,
               case .messageVoiceNote = message.content
         else { return }
 
